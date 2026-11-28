@@ -131,15 +131,23 @@ def _current_challenge(db: Session, a, index: int):
 
 
 def _starter_for(ch, org) -> tuple[str, str]:
+    from modules import language_variants_module
     selected = language_module.resolve_selected_language(ch.language, None, _org_allowed_languages(org))
-    starter = language_module.starter_for_challenge(ch.language, selected, ch.entrypoint, ch.starter_code)
+    variant = language_variants_module.get_variant(ch, selected) if not language_module.language_locked(ch.language) else None
+    entry = (variant or {}).get("entrypoint") if variant else ch.entrypoint
+    starter = language_module.starter_for_challenge(
+        ch.language, selected, entry or ch.entrypoint, ch.starter_code,
+        variant_starter=(variant or {}).get("starter_code") if variant else None,
+    )
     return selected, starter
 
 
 def _challenge_view(ch, selected: str, org, *, order_index: int = 0, challenge_count: int = 1, duration_min: int | None = None) -> dict:
+    from modules import language_variants_module
     locked = language_module.language_locked(ch.language)
     choices = language_module.candidate_language_choices(ch.language, _org_allowed_languages(org))
     selected = language_module.resolve_selected_language(ch.language, selected, _org_allowed_languages(org))
+    entry = language_variants_module.active_entrypoint(ch, selected) if not locked else ch.entrypoint
     return {
         "title": ch.title,
         "statement": ch.statement,
@@ -153,7 +161,7 @@ def _challenge_view(ch, selected: str, org, *, order_index: int = 0, challenge_c
         ],
         "filename": language_module.filename_for(selected),
         "can_run_tests": language_module.is_executable(selected),
-        "entrypoint": ch.entrypoint,
+        "entrypoint": entry,
         "difficulty": ch.difficulty,
         "order_index": order_index,
         "challenge_count": challenge_count,
@@ -490,13 +498,15 @@ def prompt(db: Session, actor: CurrentUser, payload: PromptRequest) -> PromptRes
     estimate = ai_module.estimate_tokens(payload.text)
     remaining = s.token_budget - s.tokens_used
     _ensure_ai_budget(db, s, org, estimate=estimate)
+    from modules import language_variants_module
     active_lang = language_module.resolve_selected_language(ch.language, s.selected_language, _org_allowed_languages(org))
+    active_entry = language_variants_module.active_entrypoint(ch, active_lang)
     llm, byom_conn = _org_llm(db, org)
     unavailable = "Coding AI could not validate this request. No code was generated and nothing was charged. You can still edit, run tests and submit."
     if isinstance(llm, ai_module.MockProvider):
         raise ServiceError(unavailable, 503)
     check_messages = [{"role": "user", "content": json.dumps({
-        "assessment": {"language": active_lang, "entrypoint": ch.entrypoint, "statement": ch.statement},
+        "assessment": {"language": active_lang, "entrypoint": active_entry, "statement": ch.statement},
         "candidate_request": payload.text,
     })}]
     check_estimate = ai_module.estimate_tokens(candidate_prompt_module.SYSTEM_PROMPT) + ai_module.estimate_tokens(check_messages[0]["content"])
@@ -520,7 +530,7 @@ def prompt(db: Session, actor: CurrentUser, payload: PromptRequest) -> PromptRes
                                                  previous_prompts=[p.text for p in prompts], failing_tests=failing, estimated_tokens=estimate)
     history = [{"seq": p.seq, "text": p.text, "response_text": p.response_text, "outcome": _outcome_for(p, db_ops.list_test_runs(db, s.id))} for p in prompts]
     all_code_chars = sum(len(v.code) for v in db_ops.list_code_versions(db, s.id))
-    ctx = ai_module.build_context(challenge={"language": active_lang, "entrypoint": ch.entrypoint, "statement": ch.statement}, phase=s.phase,
+    ctx = ai_module.build_context(challenge={"language": active_lang, "entrypoint": active_entry, "statement": ch.statement}, phase=s.phase,
                                   prompt_text=payload.text, current_code=s.current_code, history=history, failing_tests=failing,
                                   all_code_versions_chars=all_code_chars)
     max_out = min(settings.ai.max_output_tokens, available - checked.total_tokens - ctx.actual_tokens_est)
@@ -674,7 +684,12 @@ def save_code(db: Session, actor: CurrentUser, payload: CodeSave) -> dict:
 
 
 def set_language(db: Session, actor: CurrentUser, payload: LanguageSelect) -> dict:
-    """Candidate picks editor language when the challenge allows Any."""
+    """Candidate picks editor language when the challenge allows Any.
+
+    Statement stays the same; starter / entrypoint / bug come from language_variants.
+    Shared test args/expected are reused for every language.
+    """
+    from modules import language_variants_module
     s, a, ch, org = _load(db, actor)
     _ensure_active(db, s, a, ch, org)
     if language_module.language_locked(ch.language):
@@ -686,7 +701,11 @@ def set_language(db: Session, actor: CurrentUser, payload: LanguageSelect) -> di
     s.selected_language = lang
     new_code = s.current_code
     if payload.reset_starter:
-        new_code = language_module.starter_for_challenge(ch.language, lang, ch.entrypoint, ch.starter_code)
+        entry = language_variants_module.active_entrypoint(ch, lang)
+        new_code = language_module.starter_for_challenge(
+            ch.language, lang, entry, ch.starter_code,
+            variant_starter=language_variants_module.active_starter(ch, lang),
+        )
         _save_code_version(db, s, new_code, CODE_SOURCE_STARTER, None)
     else:
         db_ops.save(db, s)
@@ -700,20 +719,22 @@ def set_language(db: Session, actor: CurrentUser, payload: LanguageSelect) -> di
 
 
 def run_tests(db: Session, actor: CurrentUser, payload: RunRequest) -> RunResponse:
+    from modules import language_variants_module
     s, a, ch, org = _load(db, actor)
     _ensure_active(db, s, a, ch, org)
     active_lang = language_module.resolve_selected_language(ch.language, s.selected_language, _org_allowed_languages(org))
     if not language_module.is_executable(active_lang):
         raise ServiceError(
-            f"Automated tests are not available for {language_module.label_for(active_lang)} yet. "
-            "Switch to Python to run tests, or submit your solution as written.",
+            f"Automated tests are not available for {language_module.label_for(active_lang)} on this server "
+            f"(runtime missing). Switch language or submit your solution as written.",
             400,
         )
     if payload.code != s.current_code:
         _save_code_version(db, s, payload.code, CODE_SOURCE_MANUAL, None)
     versions = db_ops.list_code_versions(db, s.id)
     kinds = ("PUBLIC", "DEBUG") if s.phase == PHASE_DEBUG else ("PUBLIC",)
-    summary = execution_module.run_tests(payload.code, ch.entrypoint, _tests(ch, kinds))
+    entry = language_variants_module.active_entrypoint(ch, active_lang)
+    summary = execution_module.run_tests(payload.code, entry, _tests(ch, kinds), language=active_lang)
     run = TestRun(org_id=s.org_id, session_id=s.id, code_version_id=versions[-1].id if versions else None, phase=s.phase,
                   scope="PUBLIC_DEBUG" if s.phase == PHASE_DEBUG else "PUBLIC",
                   results={"results": summary.results, "runtime_error": summary.runtime_error, "load_error": summary.load_error}, **summary.counts())
@@ -728,17 +749,22 @@ def run_tests(db: Session, actor: CurrentUser, payload: RunRequest) -> RunRespon
 
 
 def run_custom(db: Session, actor: CurrentUser, payload: CustomRunRequest) -> CustomRunResponse:
+    from modules import language_variants_module
     s, a, ch, org = _load(db, actor)
     _ensure_active(db, s, a, ch, org)
     active_lang = language_module.resolve_selected_language(ch.language, s.selected_language, _org_allowed_languages(org))
     if not language_module.is_executable(active_lang):
-        raise ServiceError("Custom input execution is currently available for Python only.", 400)
+        raise ServiceError(
+            f"Custom input execution is not available for {language_module.label_for(active_lang)} on this server.",
+            400,
+        )
     if payload.code != s.current_code:
         _save_code_version(db, s, payload.code, CODE_SOURCE_MANUAL, None)
 
-    summary = execution_module.run_tests(payload.code, ch.entrypoint, [
+    entry = language_variants_module.active_entrypoint(ch, active_lang)
+    summary = execution_module.run_tests(payload.code, entry, [
         {"id": "custom", "name": "Custom input", "kind": "CUSTOM", "args": payload.args},
-    ])
+    ], language=active_lang)
     if summary.runtime_error or summary.load_error:
         return CustomRunResponse(error=summary.runtime_error or summary.load_error)
     if not summary.results:
@@ -759,6 +785,7 @@ def _debug_available(s: AssessmentSession, ch, last_run: TestRun | None) -> bool
 
 def start_debug_round(db: Session, actor: CurrentUser) -> RunResponse:
     """Candidate-initiated: inject the challenge's regression into the workspace and run the debug tests."""
+    from modules import language_variants_module
     s, a, ch, org = _load(db, actor)
     _ensure_active(db, s, a, ch, org)
     if s.phase != PHASE_BUILD:
@@ -767,12 +794,15 @@ def start_debug_round(db: Session, actor: CurrentUser) -> RunResponse:
         raise ServiceError("This challenge has no debug round.", 400)
     if not _debug_available(s, ch, db_ops.last_test_run(db, s.id)):
         raise ServiceError("Run the tests on your current code and pass every public test first.", 409)
+    active_lang = language_module.resolve_selected_language(ch.language, s.selected_language, _org_allowed_languages(org))
+    buggy = language_variants_module.active_bug_code(ch, active_lang) or ch.bug.buggy_code
     s.pre_bug_code = s.current_code
-    new_code = bug_module.inject_bug(ch.bug.buggy_code, s.current_code)
+    new_code = bug_module.inject_bug(buggy, s.current_code)
     s.phase = PHASE_DEBUG
     s.bug_injected_at = _now()  # the debug timer (part of the Debug score) starts here
     _save_code_version(db, s, new_code, CODE_SOURCE_BUG, None)
-    summary = execution_module.run_tests(new_code, ch.entrypoint, _tests(ch, ("PUBLIC", "DEBUG")))
+    entry = language_variants_module.active_entrypoint(ch, active_lang)
+    summary = execution_module.run_tests(new_code, entry, _tests(ch, ("PUBLIC", "DEBUG")), language=active_lang)
     run = TestRun(org_id=s.org_id, session_id=s.id, phase=PHASE_DEBUG, scope="PUBLIC_DEBUG",
                   results={"results": summary.results, "runtime_error": summary.runtime_error}, **summary.counts())
     db_ops.save(db, run)
@@ -803,9 +833,14 @@ def submit(db: Session, actor: CurrentUser, payload: SubmitRequest) -> SubmitRes
 
 
 def _score_current_challenge(db: Session, s: AssessmentSession, a, ch, org, final_code: str, auto: bool) -> dict:
+    from modules import language_variants_module
     if final_code != s.current_code:
         _save_code_version(db, s, final_code, CODE_SOURCE_MANUAL, None)
-    summary = execution_module.run_tests(final_code, ch.entrypoint, _tests(ch, ("PUBLIC", "HIDDEN", "DEBUG")))
+    active_lang = language_module.resolve_selected_language(ch.language, s.selected_language, _org_allowed_languages(org))
+    entry = language_variants_module.active_entrypoint(ch, active_lang)
+    summary = execution_module.run_tests(
+        final_code, entry, _tests(ch, ("PUBLIC", "HIDDEN", "DEBUG")), language=active_lang,
+    )
     final_run = TestRun(org_id=s.org_id, session_id=s.id, phase=PHASE_SUBMITTED, scope="FINAL",
                         results={"results": summary.results, "runtime_error": summary.runtime_error,
                                  "challenge_index": getattr(s, "current_challenge_index", 0)}, **summary.counts())
@@ -831,9 +866,10 @@ def _score_current_challenge(db: Session, s: AssessmentSession, a, ch, org, fina
         debug_runs = [r for r in runs if r.phase == PHASE_DEBUG and r.debug_total and r.debug_pass == r.debug_total]
         if debug_runs:
             fix_seconds = (debug_runs[0].created_at - s.bug_injected_at).total_seconds()
-    changed = scoring_module.changed_line_count(ch.bug.buggy_code, final_code) if (s.bug_injected_at and ch.bug) else None
+    buggy_for_score = language_variants_module.active_bug_code(ch, active_lang) or (ch.bug.buggy_code if ch.bug else None)
+    changed = scoring_module.changed_line_count(buggy_for_score, final_code) if (s.bug_injected_at and buggy_for_score) else None
     parts = {
-        "prompt_quality": scoring_module.score_prompt_quality(facts, ch.entrypoint, judge, rubric.get("prompt_quality", 40)),
+        "prompt_quality": scoring_module.score_prompt_quality(facts, entry, judge, rubric.get("prompt_quality", 40)),
         "prompt_improvement": scoring_module.score_prompt_improvement(facts, rubric.get("prompt_improvement", 10)),
         "test_cases": scoring_module.score_test_cases(summary.public_pass, summary.public_total, summary.hidden_pass, summary.hidden_total, rubric.get("test_cases", 30)),
         "debug_test_cases": scoring_module.score_debug(summary.debug_pass, summary.debug_total, s.bug_injected_at is not None, fix_seconds,

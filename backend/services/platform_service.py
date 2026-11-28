@@ -32,6 +32,8 @@ from schemas.platform_schema import (
     ChallengeAssistRequest,
     ChallengeAssistResponse,
     ChallengeDetail,
+    ChallengeFixChatRequest,
+    ChallengeFixChatResponse,
     ChallengeFixResponse,
     ChallengeInput,
     ChallengeSummary,
@@ -259,6 +261,7 @@ def _detail(db: Session, ch: Challenge) -> ChallengeDetail:
     base = _summary(db, ch).model_dump()
     return ChallengeDetail(
         **base, statement=ch.statement, starter_code=ch.starter_code, reference_solution=ch.reference_solution,
+        language_variants=getattr(ch, "language_variants", None),
         rubric_weights=ch.rubric_weights or settings.platform_policy.default_rubric, validation_report=ch.validation_report,
         test_cases=[TestCaseResponse(id=t.id, kind=t.kind, name=t.name, args=t.args, expected=t.expected, weight=t.weight)
                     for t in sorted(ch.test_cases, key=lambda x: x.order_index)],
@@ -342,24 +345,28 @@ def assist_challenge(db: Session, actor: CurrentUser, payload: ChallengeAssistRe
 
 
 def create_challenge(db: Session, actor: CurrentUser, payload: ChallengeInput) -> ChallengeDetail:
+    from modules import language_variants_module
     ch = Challenge(
         owner_type="PLATFORM", title=payload.title, statement=payload.statement, difficulty=payload.difficulty,
         language=payload.language, entrypoint=payload.entrypoint, starter_code=payload.starter_code,
         reference_solution=payload.reference_solution, default_duration_min=payload.default_duration_min,
         default_token_budget=payload.default_token_budget, rubric_weights=_rubric_or_default(payload.rubric_weights),
     )
+    language_variants_module.apply_variants_to_challenge(ch, language_variants_module.variants_from_payload(payload))
     db_ops.create_challenge(db, ch, _tests_from_input(payload), _bug_from_input(payload))
     _audit(db, actor, "CHALLENGE_CREATED", "challenge", ch.id, {"title": ch.title})
     return _detail(db, ch)
 
 
 def update_challenge(db: Session, actor: CurrentUser, challenge_id: str, payload: ChallengeInput) -> ChallengeDetail:
+    from modules import language_variants_module
     ch = db_ops.get_challenge(db, challenge_id)
     if ch is None or ch.owner_type != "PLATFORM":
         raise ServiceError("Challenge not found.", 404)
     was_published = ch.status == "PUBLISHED"
     ch.title, ch.statement, ch.difficulty, ch.language = payload.title, payload.statement, payload.difficulty, payload.language
     ch.entrypoint, ch.starter_code, ch.reference_solution = payload.entrypoint, payload.starter_code, payload.reference_solution
+    language_variants_module.apply_variants_to_challenge(ch, language_variants_module.variants_from_payload(payload))
     ch.default_duration_min, ch.default_token_budget = payload.default_duration_min, payload.default_token_budget
     ch.rubric_weights = _rubric_or_default(payload.rubric_weights)
     ch.validation_report = None
@@ -374,22 +381,66 @@ def update_challenge(db: Session, actor: CurrentUser, challenge_id: str, payload
 def _run_validation(db: Session, ch: Challenge) -> dict:
     if not (ch.reference_solution or "").strip():
         raise ServiceError("Add a reference solution before validating.", 422)
-    from modules import language_module
+    from modules import language_module, language_variants_module
     lang = language_module.normalize_language(ch.language)
-    if lang not in ("python", language_module.ANY_LANGUAGE):
+    tests = [{"id": t.id, "name": t.name, "kind": t.kind, "args": t.args, "expected": t.expected} for t in ch.test_cases]
+
+    if lang == language_module.ANY_LANGUAGE:
+        variants = language_variants_module.ensure_variants_for_challenge(ch)
+        # Fill missing JS/Java references via AI when possible.
+        needs_fill = any(
+            not str((variants.get(L) or {}).get("reference_solution") or "").strip()
+            for L in ("javascript", "java")
+        )
+        if needs_fill:
+            draft = {
+                "title": ch.title, "statement": ch.statement, "difficulty": ch.difficulty, "language": ch.language,
+                "entrypoint": ch.entrypoint, "starter_code": ch.starter_code, "reference_solution": ch.reference_solution,
+                "test_cases": [
+                    {"kind": t.kind, "name": t.name, "args": t.args, "expected": t.expected, "weight": t.weight}
+                    for t in sorted(ch.test_cases, key=lambda x: x.order_index)
+                ],
+                "bug": (
+                    {"title": ch.bug.title, "description": ch.bug.description, "buggy_code": ch.bug.buggy_code, "hint": ch.bug.hint}
+                    if ch.bug else None
+                ),
+                "language_variants": variants,
+            }
+            filled, _ = ai_module.ensure_language_variants_on_draft(draft)
+            variants = filled.get("language_variants") or variants
+            language_variants_module.apply_variants_to_challenge(ch, variants)
+            db_ops.save(db, ch)
+        report = execution_module.validate_language_variants(tests=tests, variants=variants)
+        # Also keep a python-shaped summary at the top level for existing UI.
+        py = report.get("variants", {}).get("python") or {}
+        report = {
+            **report,
+            "reference": py.get("reference"),
+            "bug": py.get("bug"),
+            "ok": report.get("ok", False),
+            "reasons": report.get("reasons") or [],
+        }
+        report["validated_at"] = datetime.now(timezone.utc).isoformat()
+        ch.validation_report = report
+        db_ops.save(db, ch)
+        return report
+
+    if not language_module.runtime_available(lang):
         report = {
             "ok": True,
             "skipped_execution": True,
-            "note": f"Automated test execution skipped for {language_module.label_for(lang)} (Python harness only).",
+            "note": (
+                f"Automated test execution skipped for {language_module.label_for(lang)} "
+                f"(runtime not installed on this server)."
+            ),
             "reasons": [],
             "validated_at": datetime.now(timezone.utc).isoformat(),
         }
         ch.validation_report = report
         db_ops.save(db, ch)
         return report
-    tests = [{"id": t.id, "name": t.name, "kind": t.kind, "args": t.args, "expected": t.expected} for t in ch.test_cases]
     report = execution_module.validate_challenge(
-        ch.reference_solution, ch.bug.buggy_code if ch.bug else None, ch.entrypoint, tests,
+        ch.reference_solution, ch.bug.buggy_code if ch.bug else None, ch.entrypoint, tests, language=lang,
     )
     report["validated_at"] = datetime.now(timezone.utc).isoformat()
     ch.validation_report = report
@@ -417,30 +468,20 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
         raise ServiceError("Validation already passed — nothing to fix.", 422)
     if "reasons" not in report:
         report = {**report, "reasons": execution_module.explain_validation_failures(report)}
-    current = {
-        "title": ch.title, "statement": ch.statement, "difficulty": ch.difficulty, "language": ch.language,
-        "entrypoint": ch.entrypoint, "starter_code": ch.starter_code, "reference_solution": ch.reference_solution,
-        "default_duration_min": ch.default_duration_min, "default_token_budget": ch.default_token_budget,
-        "test_cases": [
-            {"kind": t.kind, "name": t.name, "args": t.args, "expected": t.expected, "weight": t.weight}
-            for t in sorted(ch.test_cases, key=lambda x: x.order_index)
-        ],
-        "bug": (
-            {"title": ch.bug.title, "description": ch.bug.description, "buggy_code": ch.bug.buggy_code, "hint": ch.bug.hint}
-            if ch.bug else None
-        ),
-    }
     summaries: list[str] = []
     total_in = total_out = total_cached = total_reason = total_lat = 0
     provider = "mock"
     active_report = report
     new_report = report
+    last_error: str | None = None
+    from modules import language_variants_module
     try:
-        for attempt in range(2):
+        for attempt in range(3):
             current = {
                 "title": ch.title, "statement": ch.statement, "difficulty": ch.difficulty, "language": ch.language,
                 "entrypoint": ch.entrypoint, "starter_code": ch.starter_code, "reference_solution": ch.reference_solution,
                 "default_duration_min": ch.default_duration_min, "default_token_budget": ch.default_token_budget,
+                "language_variants": getattr(ch, "language_variants", None),
                 "test_cases": [
                     {"kind": t.kind, "name": t.name, "args": t.args, "expected": t.expected, "weight": t.weight}
                     for t in sorted(ch.test_cases, key=lambda x: x.order_index)
@@ -450,9 +491,15 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
                     if ch.bug else None
                 ),
             }
-            draft, fix_summary, result = ai_module.repair_challenge(current=current, validation_report=active_report)
-            if result.error and not result.text:
-                raise RuntimeError(result.error or "empty AI response")
+            try:
+                draft, fix_summary, result = ai_module.repair_challenge(current=current, validation_report=active_report)
+            except ValueError as exc:
+                last_error = str(exc)
+                logger.warning("AI repair attempt %s failed for platform challenge %s: %s", attempt + 1, challenge_id, exc)
+                continue
+            if result.error and not result.text and result.provider != "mock":
+                last_error = result.error or "empty AI response"
+                continue
             summaries.append(fix_summary)
             provider = result.provider
             total_in += result.input_tokens
@@ -460,16 +507,31 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
             total_cached += result.cached_tokens
             total_reason += result.reasoning_tokens
             total_lat += result.latency_ms
+            # Re-generate JS/Java after python repair when language=any.
+            draft, _ = ai_module.ensure_language_variants_on_draft(draft)
             payload = ChallengeInput(**draft)
             was_published = ch.status == "PUBLISHED"
-            ch.title, ch.statement, ch.difficulty, ch.language = payload.title, payload.statement, payload.difficulty, payload.language
-            ch.entrypoint, ch.starter_code, ch.reference_solution = payload.entrypoint, payload.starter_code, payload.reference_solution
-            ch.default_duration_min, ch.default_token_budget = payload.default_duration_min, payload.default_token_budget
+            ch.difficulty = payload.difficulty or ch.difficulty
+            ch.starter_code = payload.starter_code
+            ch.reference_solution = payload.reference_solution
+            language_variants_module.apply_variants_to_challenge(
+                ch, language_variants_module.variants_from_payload(payload),
+            )
+            ch.default_duration_min = payload.default_duration_min or ch.default_duration_min
+            ch.default_token_budget = payload.default_token_budget or ch.default_token_budget
             ch.rubric_weights = _rubric_or_default(payload.rubric_weights)
             if was_published and attempt == 0:
                 ch.version += 1
                 ch.status = "DRAFT"
-            db_ops.replace_tests_and_bug(db, ch, _tests_from_input(payload), _bug_from_input(payload))
+            bug_model = _bug_from_input(payload)
+            if bug_model is None and ch.bug is not None:
+                bug_model = Bug(
+                    title=ch.bug.title,
+                    description=ch.bug.description,
+                    buggy_code=ch.bug.buggy_code,
+                    hint=ch.bug.hint,
+                )
+            db_ops.replace_tests_and_bug(db, ch, _tests_from_input(payload), bug_model)
             new_report = _run_validation(db, ch)
             if new_report.get("ok"):
                 break
@@ -477,6 +539,9 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
     except Exception as exc:
         logger.exception("Unexpected platform challenge fix failure for %s", challenge_id)
         raise ServiceError("Could not AI-fix this challenge right now. Edit manually or try again.", 503) from exc
+
+    if not summaries and last_error:
+        raise ServiceError(last_error, 422)
 
     db_ops.add_ledger(
         db,
@@ -491,14 +556,17 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
             cost_usd=ai_module.estimate_cost_usd(total_in, total_out),
         ),
     )
-    fix_summary = " ".join(summaries)
+    fix_summary = " ".join(summaries) if summaries else (last_error or "No changes applied.")
     _audit(db, actor, "CHALLENGE_AI_FIXED", "challenge", ch.id, {
         "ok": new_report.get("ok"), "fix_summary": fix_summary, "provider": provider, "attempts": len(summaries),
     })
     note = (
         "AI applied fixes and validation now passes. You can Publish."
         if new_report.get("ok")
-        else "AI applied fixes but validation still failed — review the new reasons or try Fix with AI again."
+        else (
+            "AI could not fully repair this challenge. Review the validation reasons, "
+            "edit reference/tests/bug manually if needed, then Validate or try Fix with AI again."
+        )
     )
     return ChallengeFixResponse(
         challenge=_detail(db, ch),
@@ -511,6 +579,169 @@ def fix_challenge_with_ai(db: Session, actor: CurrentUser, challenge_id: str) ->
             "cost_usd": ai_module.estimate_cost_usd(total_in, total_out),
         },
         validation_ok=bool(new_report.get("ok")),
+        note=note,
+    )
+
+
+def _challenge_payload_for_ai(ch: Challenge) -> dict:
+    return {
+        "title": ch.title,
+        "statement": ch.statement,
+        "difficulty": ch.difficulty,
+        "language": ch.language,
+        "entrypoint": ch.entrypoint,
+        "starter_code": ch.starter_code,
+        "reference_solution": ch.reference_solution,
+        "default_duration_min": ch.default_duration_min,
+        "default_token_budget": ch.default_token_budget,
+        "language_variants": getattr(ch, "language_variants", None),
+        "test_cases": [
+            {"kind": t.kind, "name": t.name, "args": t.args, "expected": t.expected, "weight": t.weight}
+            for t in sorted(ch.test_cases, key=lambda x: x.order_index)
+        ],
+        "bug": (
+            {"title": ch.bug.title, "description": ch.bug.description, "buggy_code": ch.bug.buggy_code, "hint": ch.bug.hint}
+            if ch.bug else None
+        ),
+    }
+
+
+def _apply_ai_patch_to_challenge(db: Session, ch: Challenge, patch: dict) -> None:
+    from modules import language_variants_module
+
+    if patch.get("starter_code") is not None:
+        ch.starter_code = str(patch.get("starter_code") or "")
+    if patch.get("reference_solution") is not None:
+        ch.reference_solution = str(patch.get("reference_solution") or "")
+    bug_patch = patch.get("bug") if isinstance(patch.get("bug"), dict) else None
+    tests_patch = patch.get("test_cases") if isinstance(patch.get("test_cases"), list) else None
+    variants_patch = patch.get("language_variants") if isinstance(patch.get("language_variants"), dict) else None
+
+    if variants_patch is not None or ch.language == "any":
+        payload_like = ChallengeInput(
+            title=ch.title,
+            statement=ch.statement,
+            difficulty=ch.difficulty,
+            language=ch.language,
+            entrypoint=ch.entrypoint,
+            starter_code=ch.starter_code,
+            reference_solution=ch.reference_solution,
+            language_variants=variants_patch if variants_patch is not None else getattr(ch, "language_variants", None),
+            default_duration_min=ch.default_duration_min,
+            default_token_budget=ch.default_token_budget,
+            rubric_weights=ch.rubric_weights,
+            test_cases=[],
+            bug=None,
+        )
+        language_variants_module.apply_variants_to_challenge(
+            ch, language_variants_module.variants_from_payload(payload_like),
+        )
+
+    bug_model = None
+    if bug_patch and str(bug_patch.get("buggy_code") or "").strip():
+        bug_model = Bug(
+            title=str(bug_patch.get("title") or "Injected regression"),
+            description=str(bug_patch.get("description") or ""),
+            buggy_code=str(bug_patch.get("buggy_code")),
+            hint=str(bug_patch.get("hint") or ""),
+        )
+    elif ch.bug is not None:
+        bug_model = Bug(
+            title=ch.bug.title, description=ch.bug.description,
+            buggy_code=ch.bug.buggy_code, hint=ch.bug.hint,
+        )
+
+    if tests_patch is not None:
+        tests = [
+            TestCase(
+                kind=str(t.get("kind") or "PUBLIC").upper(),
+                name=str(t.get("name") or f"test_{i}"),
+                args=t.get("args") if isinstance(t.get("args"), list) else [],
+                expected=t.get("expected"),
+                weight=int(t.get("weight") or 1),
+                order_index=i,
+            )
+            for i, t in enumerate(tests_patch) if isinstance(t, dict)
+        ]
+    else:
+        tests = [
+            TestCase(
+                kind=t.kind, name=t.name, args=t.args, expected=t.expected,
+                weight=t.weight, order_index=t.order_index,
+            )
+            for t in sorted(ch.test_cases, key=lambda x: x.order_index)
+        ]
+    db_ops.replace_tests_and_bug(db, ch, tests, bug_model)
+    if ch.status == "PUBLISHED":
+        ch.version += 1
+        ch.status = "DRAFT"
+    db_ops.save(db, ch)
+
+
+def fix_challenge_chat(
+    db: Session, actor: CurrentUser, challenge_id: str, payload: ChallengeFixChatRequest,
+) -> ChallengeFixChatResponse:
+    ch = db_ops.get_challenge(db, challenge_id)
+    if ch is None or ch.owner_type != "PLATFORM":
+        raise ServiceError("Challenge not found.", 404)
+    report = ch.validation_report or _run_validation(db, ch)
+    if "reasons" not in report:
+        report = {**report, "reasons": execution_module.explain_validation_failures(report)}
+    history = [{"role": t.role, "content": t.content} for t in (payload.history or [])]
+    try:
+        chat, result = ai_module.fix_challenge_chat(
+            current=_challenge_payload_for_ai(ch),
+            validation_report=report,
+            message=payload.message,
+            history=history,
+        )
+    except Exception as exc:
+        logger.exception("Platform challenge fix chat failed for %s", challenge_id)
+        raise ServiceError("Could not chat-fix this challenge right now. Try again.", 503) from exc
+
+    db_ops.add_ledger(
+        db,
+        TokenLedger(
+            org_id="PLATFORM",
+            mode="MANAGED",
+            purpose="CHALLENGE_FIX",
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            cached_tokens=result.cached_tokens,
+            reasoning_tokens=result.reasoning_tokens,
+            cost_usd=ai_module.estimate_cost_usd(result.input_tokens, result.output_tokens),
+        ),
+    )
+    applied = False
+    if payload.apply and chat.get("apply_changes") and isinstance(chat.get("patch"), dict):
+        _apply_ai_patch_to_challenge(db, ch, chat["patch"])
+        report = _run_validation(db, ch)
+        applied = True
+        _audit(db, actor, "CHALLENGE_AI_CHAT_FIXED", "challenge", ch.id, {
+            "ok": report.get("ok"), "fix_summary": chat.get("fix_summary"),
+        })
+    note = ""
+    if applied:
+        note = (
+            "Patch applied — validation now passes. You can Publish."
+            if report.get("ok")
+            else "Patch applied but validation still fails. Continue the chat or edit manually."
+        )
+    return ChallengeFixChatResponse(
+        reply=str(chat.get("reply") or ""),
+        applied=applied,
+        validation_ok=bool(report.get("ok")),
+        fix_summary=str(chat.get("fix_summary") or ""),
+        provider=result.provider,
+        usage={
+            "input_tokens": result.input_tokens,
+            "output_tokens": result.output_tokens,
+            "cached_tokens": result.cached_tokens,
+            "reasoning_tokens": result.reasoning_tokens,
+            "latency_ms": result.latency_ms,
+            "cost_usd": ai_module.estimate_cost_usd(result.input_tokens, result.output_tokens),
+        },
+        challenge=_detail(db, ch),
         note=note,
     )
 

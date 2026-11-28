@@ -76,7 +76,7 @@ class OrgEntitlement(Base):
     monthly_token_quota: Mapped[int] = mapped_column(Integer, default=5_000_000)
     max_candidates: Mapped[int] = mapped_column(Integer, default=500)
     allow_org_challenges: Mapped[bool] = mapped_column(Boolean, default=True)
-    allowed_languages: Mapped[list] = mapped_column(JSON, default=lambda: ["python"])
+    allowed_languages: Mapped[list] = mapped_column(JSON, default=lambda: ["python", "javascript", "java"])
 
     organization: Mapped[Organization] = relationship(back_populates="entitlement")
 
@@ -137,6 +137,9 @@ class Challenge(Base):
     entrypoint: Mapped[str] = mapped_column(String(80))
     starter_code: Mapped[str] = mapped_column(Text, default="")
     reference_solution: Mapped[str] = mapped_column(Text, default="")
+    # When language=any: per-lang entrypoint/starter/reference/bug for python|javascript|java.
+    # Problem statement + shared test args/expected stay on the challenge / test_cases rows.
+    language_variants: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     default_duration_min: Mapped[int] = mapped_column(Integer, default=90)
     default_token_budget: Mapped[int] = mapped_column(Integer, default=20000)
     rubric_weights: Mapped[dict] = mapped_column(JSON, default=dict)

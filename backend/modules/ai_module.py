@@ -22,11 +22,234 @@ logger = logging.getLogger(__name__)
 
 
 def _authoring_code_language(challenge_language: str) -> str:
-    """Language for starter/reference/bug bodies. `any` still authors in Python (test harness)."""
+    """Language for top-level starter/reference/bug bodies. `any` authors primary in Python."""
     lang = language_module.normalize_language(challenge_language)
     if lang == language_module.ANY_LANGUAGE:
         return "python"
     return lang
+
+
+def _mock_js_java_from_python(draft: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Deterministic JS/Java shells when AI variants are unavailable (stubs + mirrored bug metadata)."""
+    from modules import language_variants_module
+
+    entry = str(draft.get("entrypoint") or "solve")
+    bug = draft.get("bug") if isinstance(draft.get("bug"), dict) else None
+    out: dict[str, dict[str, Any]] = {}
+    for lang in ("javascript", "java"):
+        row = language_variants_module.empty_variant(lang, entry)
+        # Without a real translation, leave reference empty so validation surfaces the gap
+        # when the runtime exists; mock provider still returns starter so the UI is usable.
+        row["reference_solution"] = ""
+        if bug:
+            row["bug"] = {
+                "title": str(bug.get("title") or "Injected regression"),
+                "description": str(bug.get("description") or ""),
+                "buggy_code": language_module.starter_stub(lang, entry),
+                "hint": str(bug.get("hint") or ""),
+            }
+        out[lang] = row
+    return out
+
+
+def _normalize_variant_bundle(raw: Any, *, entrypoint: str, bug_meta: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    from modules import language_variants_module
+
+    src = raw if isinstance(raw, dict) else {}
+    out: dict[str, dict[str, Any]] = {}
+    for lang in ("javascript", "java"):
+        row = src.get(lang) if isinstance(src.get(lang), dict) else {}
+        ep = str(row.get("entrypoint") or entrypoint).strip() or entrypoint
+        starter = str(row.get("starter_code") or "").strip() or language_module.starter_stub(lang, ep)
+        ref = str(row.get("reference_solution") or "").strip()
+        bug_raw = row.get("bug") if isinstance(row.get("bug"), dict) else None
+        bug = None
+        if bug_raw and str(bug_raw.get("buggy_code") or "").strip():
+            bug = {
+                "title": str(bug_raw.get("title") or (bug_meta or {}).get("title") or "Injected regression").strip(),
+                "description": str(bug_raw.get("description") or (bug_meta or {}).get("description") or "").strip(),
+                "buggy_code": str(bug_raw.get("buggy_code")).rstrip() + "\n",
+                "hint": str(bug_raw.get("hint") or (bug_meta or {}).get("hint") or "").strip(),
+            }
+        out[lang] = {
+            "entrypoint": ep,
+            "starter_code": starter if starter.endswith("\n") else starter + "\n",
+            "reference_solution": ref if not ref or ref.endswith("\n") else ref + "\n",
+            "bug": bug,
+        }
+    # Always include python key from primary fields when building a full bundle elsewhere.
+    _ = language_variants_module  # keep import used for type stability in callers
+    return out
+
+
+def ensure_language_variants_on_draft(
+    draft: dict[str, Any],
+    *,
+    provider=None,
+    max_output_tokens: int = 5000,
+) -> tuple[dict[str, Any], LLMResult | None]:
+    """When language=any, ensure draft['language_variants'] has python + javascript + java.
+
+    Python comes from top-level starter/reference/bug. JS/Java are AI-translated (or mock shells).
+    """
+    language = language_module.normalize_language(
+        str(draft.get("language") or language_module.ANY_LANGUAGE),
+        default=language_module.ANY_LANGUAGE,
+    )
+    if language != language_module.ANY_LANGUAGE:
+        draft.pop("language_variants", None)
+        return draft, None
+
+    from modules import language_variants_module
+
+    entry = str(draft.get("entrypoint") or "solve")
+    py_bug = draft.get("bug") if isinstance(draft.get("bug"), dict) else None
+    python_row = language_variants_module.variant_from_challenge_fields(
+        entrypoint=entry,
+        starter_code=str(draft.get("starter_code") or ""),
+        reference_solution=str(draft.get("reference_solution") or ""),
+        bug=py_bug,
+    )
+    existing = draft.get("language_variants") if isinstance(draft.get("language_variants"), dict) else {}
+    js_ok = isinstance(existing.get("javascript"), dict) and str(
+        (existing.get("javascript") or {}).get("reference_solution") or ""
+    ).strip()
+    java_ok = isinstance(existing.get("java"), dict) and str(
+        (existing.get("java") or {}).get("reference_solution") or ""
+    ).strip()
+    if js_ok and java_ok:
+        variants = language_variants_module.normalize_variants(
+            {**existing, "python": python_row},
+            fallback=python_row,
+        )
+        draft["language_variants"] = variants
+        return draft, None
+
+    translated, result = generate_language_variants(draft, provider=provider, max_output_tokens=max_output_tokens)
+    variants = language_variants_module.normalize_variants(
+        {"python": python_row, **translated},
+        fallback=python_row,
+    )
+    draft["language_variants"] = variants
+    return draft, result
+
+
+def generate_language_variants(
+    draft: dict[str, Any],
+    *,
+    provider=None,
+    max_output_tokens: int = 5000,
+) -> tuple[dict[str, dict[str, Any]], LLMResult]:
+    """Ask the LLM to produce javascript + java variants of a Python-authored challenge."""
+    entry = str(draft.get("entrypoint") or "solve")
+    bug_meta = draft.get("bug") if isinstance(draft.get("bug"), dict) else None
+    system = PROMPTS["challenge_variants"]
+    user = (
+        f"Entrypoint: {entry}\n"
+        f"Statement (do not rewrite):\n{str(draft.get('statement') or '')[:800]}\n\n"
+        f"Python starter_code:\n{str(draft.get('starter_code') or '')[:1500]}\n\n"
+        f"Python reference_solution:\n{str(draft.get('reference_solution') or '')[:2500]}\n\n"
+        f"Python bug:\n{json.dumps(bug_meta or {}, ensure_ascii=False)[:2000]}\n\n"
+        f"Shared tests (args/expected must stay valid for all languages):\n"
+        f"{json.dumps(draft.get('test_cases') or [], ensure_ascii=False)[:2500]}\n\n"
+        "Return JSON with javascript and java variants now."
+    )
+    meta = {"json_object": True, "purpose": "challenge_variants"}
+    result = generate(
+        "challenge_variants", system, [{"role": "user", "content": user}],
+        max_output_tokens=max_output_tokens, meta=meta, provider=provider,
+    )
+    raw = parse_json_object(result.text) if result.text else None
+    bundle = _normalize_variant_bundle(raw, entrypoint=entry, bug_meta=bug_meta) if raw is not None else None
+    js_ref = str((bundle or {}).get("javascript", {}).get("reference_solution") or "").strip() if bundle else ""
+    java_ref = str((bundle or {}).get("java", {}).get("reference_solution") or "").strip() if bundle else ""
+    if not js_ref or not java_ref:
+        ref = str(draft.get("reference_solution") or "")
+        if "two_sum" in entry or "for i, n in enumerate" in ref or "nums[i] + nums[j]" in ref or "seen" in ref.lower():
+            fallback = _hardcoded_two_sum_variants(entry, bug_meta)
+        else:
+            fallback = _mock_js_java_from_python(draft)
+        if bundle is None:
+            bundle = fallback
+        else:
+            if not js_ref:
+                bundle["javascript"] = fallback["javascript"]
+            if not java_ref:
+                bundle["java"] = fallback["java"]
+    return bundle, result
+
+
+def _hardcoded_two_sum_variants(entrypoint: str, bug_meta: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    name = entrypoint or "two_sum"
+    js_ref = (
+        f"function {name}(nums, target) {{\n"
+        "  const seen = new Map();\n"
+        "  for (let i = 0; i < nums.length; i++) {\n"
+        "    const need = target - nums[i];\n"
+        "    if (seen.has(need)) return [seen.get(need), i];\n"
+        "    seen.set(nums[i], i);\n"
+        "  }\n"
+        "  return [];\n"
+        "}\n"
+        f"module.exports = {{ {name} }};\n"
+    )
+    js_bug = (
+        f"function {name}(nums, target) {{\n"
+        "  const seen = new Map();\n"
+        "  for (let i = 0; i < nums.length; i++) {\n"
+        "    const need = target - nums[i];\n"
+        "    if (seen.has(need)) return [seen.get(need), i];\n"
+        "    seen.set(nums[i], i);\n"
+        "  }\n"
+        "  return [0, 1];\n"
+        "}\n"
+        f"module.exports = {{ {name} }};\n"
+    )
+    java_ref = (
+        "import java.util.*;\n\n"
+        "public class Solution {\n"
+        f"    public static int[] {name}(int[] nums, int target) {{\n"
+        "        Map<Integer, Integer> seen = new HashMap<>();\n"
+        "        for (int i = 0; i < nums.length; i++) {\n"
+        "            int need = target - nums[i];\n"
+        "            if (seen.containsKey(need)) return new int[]{seen.get(need), i};\n"
+        "            seen.put(nums[i], i);\n"
+        "        }\n"
+        "        return new int[]{};\n"
+        "    }\n"
+        "}\n"
+    )
+    java_bug = (
+        "import java.util.*;\n\n"
+        "public class Solution {\n"
+        f"    public static int[] {name}(int[] nums, int target) {{\n"
+        "        Map<Integer, Integer> seen = new HashMap<>();\n"
+        "        for (int i = 0; i < nums.length; i++) {\n"
+        "            int need = target - nums[i];\n"
+        "            if (seen.containsKey(need)) return new int[]{seen.get(need), i};\n"
+        "            seen.put(nums[i], i);\n"
+        "        }\n"
+        "        return new int[]{0, 1};\n"
+        "    }\n"
+        "}\n"
+    )
+    title = (bug_meta or {}).get("title") or "False pair when none exists"
+    desc = (bug_meta or {}).get("description") or ""
+    hint = (bug_meta or {}).get("hint") or "Check the empty-result path."
+    return {
+        "javascript": {
+            "entrypoint": name,
+            "starter_code": language_module.starter_stub("javascript", name),
+            "reference_solution": js_ref,
+            "bug": {"title": title, "description": desc, "buggy_code": js_bug, "hint": hint},
+        },
+        "java": {
+            "entrypoint": name,
+            "starter_code": language_module.starter_stub("java", name),
+            "reference_solution": java_ref,
+            "bug": {"title": title, "description": desc, "buggy_code": java_bug, "hint": hint},
+        },
+    }
 
 # --------------------------------------------------------------------------
 # Token estimation & text similarity (no network, no cost)
@@ -113,7 +336,26 @@ PROMPTS: dict[str, str] = {
         "- entrypoint: a clear snake_case function name matching the task.\n"
         "Code language: write starter_code, reference_solution, and buggy_code in the code language "
         "named in the user message (not mixed). If challenge language is any, set language to any "
-        "but still write those three code fields in Python.\n"
+        "but still write those three code fields in Python (primary). A follow-up step will add "
+        "javascript and java variants; do NOT invent a language_variants key here.\n"
+    ),
+    "challenge_variants": (
+        "You translate a coding challenge into JavaScript and Java for a multi-language assessment platform.\n"
+        "Return ONLY one compact JSON object. No markdown fences, no commentary.\n"
+        "Schema:\n"
+        '{{"javascript":{{"entrypoint":str,"starter_code":str,"reference_solution":str,'
+        '"bug":{{"title":str,"description":str,"buggy_code":str,"hint":str}}}},'
+        '"java":{{"entrypoint":str,"starter_code":str,"reference_solution":str,'
+        '"bug":{{"title":str,"description":str,"buggy_code":str,"hint":str}}}}}}}\n'
+        "Rules:\n"
+        "1) Keep the SAME algorithm and I/O semantics as the Python reference. Shared tests call "
+        "entrypoint(*args) with identical args/expected across languages.\n"
+        "2) javascript: CommonJS — define the function and `module.exports = {{ name }}`.\n"
+        "3) java: `public class Solution` with a `public static` method named like entrypoint. "
+        "Use concrete parameter types matching the Python args (lists → int[]/List, ints → int, etc.).\n"
+        "4) bug.buggy_code must mirror the same subtle regression as Python (pass PUBLIC, fail ≥1 DEBUG).\n"
+        "5) Prefer the same entrypoint name across languages when valid; Java may keep snake_case method names.\n"
+        "6) Do not change the problem statement or invent new tests.\n"
     ),
     "challenge_fix": (
         "You repair coding-challenge drafts for an AI-assisted assessment platform after validation failed.\n"
@@ -128,13 +370,35 @@ PROMPTS: dict[str, str] = {
         '"fix_summary":str}}\n'
         "Goals:\n"
         "1) reference_solution must pass ALL tests (PUBLIC+HIDDEN+DEBUG) when language is python or any.\n"
-        "2) buggy_code must pass ALL PUBLIC tests but fail >=1 DEBUG test.\n"
-        "3) Prefer minimal edits: fix expected values / args / reference / buggy_code; keep the problem intent.\n"
-        "4) Keep exactly the same entrypoint name unless it is clearly wrong.\n"
-        "5) Keep statement under 800 chars; keep code in the challenge's code language.\n"
-        "6) Include fix_summary: one short sentence describing what you changed.\n"
+        "2) Always include bug.buggy_code. It must pass ALL PUBLIC tests but fail >=1 DEBUG test.\n"
+        "3) Prefer minimal edits: fix expected values / args / reference / buggy_code; keep the SAME problem intent.\n"
+        "4) Keep the SAME title, statement, language and entrypoint unless a reason lists them as wrong.\n"
+        "5) Do NOT invent a different problem (no Two Sum / parentheses swap-outs).\n"
+        "6) Keep statement under 800 chars; write code in the challenge's code language "
+        "(Python when language is any).\n"
+        "7) Include fix_summary: one short sentence describing what you changed.\n"
         "Bug design tip: make buggy_code nearly identical to reference_solution, changing only an edge path "
         "covered by DEBUG (e.g. special-case one DEBUG input). Never change the happy-path used by PUBLIC tests.\n"
+        "If failure says buggy code does not fail any DEBUG test: you MUST change buggy_code so at least one "
+        "DEBUG case returns the wrong value (special-case that DEBUG input). Do not leave buggy_code identical "
+        "to a correct solution on DEBUG inputs.\n"
+    ),
+    "challenge_fix_chat": (
+        "You help an admin repair a coding challenge that failed validation.\n"
+        "You may explain, ask a clarifying question, or apply a concrete patch.\n"
+        "Return ONLY one JSON object (no markdown):\n"
+        '{{"reply":str,"apply_changes":bool,'
+        '"patch":{{"starter_code":str|null,"reference_solution":str|null,'
+        '"bug":{{"title":str,"description":str,"buggy_code":str,"hint":str}}|null,'
+        '"test_cases":list|null,"language_variants":object|null}}|null,'
+        '"fix_summary":str}}\n'
+        "Rules:\n"
+        "1) reply: short, concrete guidance (what is wrong / what you changed).\n"
+        "2) When the admin asks you to fix, or when the fix is clear, set apply_changes=true and fill patch.\n"
+        "3) Prefer minimal edits. Keep title/statement/language/entrypoint unless they are wrong.\n"
+        "4) bug.buggy_code must pass ALL PUBLIC tests and fail ≥1 DEBUG test.\n"
+        "5) If language is any and language_variants exist, patch those too when the failure names javascript/python/java.\n"
+        "6) If you only need to talk (clarify), set apply_changes=false and patch=null.\n"
     ),
 }
 
@@ -179,6 +443,11 @@ class MockProvider:
             text = json.dumps(_mock_challenge_draft(meta))
         elif purpose == "challenge_fix":
             text = json.dumps(_mock_challenge_fix(meta))
+        elif purpose == "challenge_fix_chat":
+            text = json.dumps(_mock_challenge_fix_chat(meta))
+        elif purpose == "challenge_variants":
+            # Offline: empty shell — generate_language_variants falls back to hardcoded/two-sum helpers.
+            text = json.dumps({"javascript": {}, "java": {}})
         elif purpose == "platform_help":
             text = meta.get("fallback_answer", "I can help with using the CodePilot application.")
         elif purpose == "candidate_prompt_check":
@@ -221,7 +490,7 @@ class AzureProvider:
         started = time.perf_counter()
         meta = meta or {}
         want_json = bool(meta.get("json_object")) or meta.get("purpose") in {
-            "challenge_author", "challenge_fix", "prompt_judge",
+            "challenge_author", "challenge_fix", "challenge_fix_chat", "challenge_variants", "prompt_judge",
         }
         if self.api_mode == "chat":
             kwargs: dict[str, Any] = dict(
@@ -586,22 +855,163 @@ def _mock_challenge_draft(meta: dict | None = None) -> dict[str, Any]:
     }
 
 
+def _apply_surgical_debug_bug(draft: dict[str, Any]) -> dict[str, Any]:
+    """If buggy_code is missing/weak, inject a DEBUG-only regression from the reference."""
+    from modules import bug_module
+
+    tests = draft.get("test_cases") if isinstance(draft.get("test_cases"), list) else []
+    entry = str(draft.get("entrypoint") or "solve")
+    ref = str(draft.get("reference_solution") or "")
+    bug = draft.get("bug") if isinstance(draft.get("bug"), dict) else {}
+    code_lang = _authoring_code_language(str(draft.get("language") or "python"))
+    injected = bug_module.force_debug_regression(
+        reference_code=ref,
+        buggy_code=str(bug.get("buggy_code") or ""),
+        entrypoint=entry,
+        tests=tests,
+        language=code_lang,
+    )
+    out = dict(draft)
+    if injected:
+        out["bug"] = {
+            "title": str(bug.get("title") or "Injected regression").strip() or "Injected regression",
+            "description": str(bug.get("description") or "Subtle edge-case bug for DEBUG tests.").strip(),
+            "buggy_code": injected if injected.endswith("\n") else injected + "\n",
+            "hint": str(bug.get("hint") or "Check edge cases covered only by DEBUG tests.").strip(),
+        }
+    variants = out.get("language_variants") if isinstance(out.get("language_variants"), dict) else None
+    if isinstance(variants, dict):
+        updated = dict(variants)
+        for lang in ("python", "javascript"):
+            row = updated.get(lang) if isinstance(updated.get(lang), dict) else None
+            if not row:
+                continue
+            row = dict(row)
+            lang_bug = row.get("bug") if isinstance(row.get("bug"), dict) else {}
+            lang_injected = bug_module.force_debug_regression(
+                reference_code=str(row.get("reference_solution") or (ref if lang == "python" else "")),
+                buggy_code=str(lang_bug.get("buggy_code") or ""),
+                entrypoint=str(row.get("entrypoint") or entry),
+                tests=tests,
+                language=lang,
+            )
+            if lang_injected:
+                row["bug"] = {
+                    "title": str(lang_bug.get("title") or (out.get("bug") or {}).get("title") or "Injected regression"),
+                    "description": str(lang_bug.get("description") or (out.get("bug") or {}).get("description") or ""),
+                    "buggy_code": lang_injected if lang_injected.endswith("\n") else lang_injected + "\n",
+                    "hint": str(lang_bug.get("hint") or (out.get("bug") or {}).get("hint") or ""),
+                }
+                updated[lang] = row
+                if lang == "python":
+                    out["bug"] = row["bug"]
+        out["language_variants"] = updated
+    return out
+
+
 def _mock_challenge_fix(meta: dict | None = None) -> dict[str, Any]:
-    """Offline repair: rebuild a known-good draft, preserving title/entrypoint when provided."""
+    """Offline repair used only by the mock provider — surgical overlay on the current draft."""
     meta = meta or {}
     current = meta.get("current") if isinstance(meta.get("current"), dict) else {}
-    base = _mock_challenge_draft({
-        "brief": str(current.get("title") or current.get("entrypoint") or "two sum"),
-        "difficulty": current.get("difficulty") or "MEDIUM",
-        "language": current.get("language") or "python",
-    })
-    if current.get("title"):
-        base["title"] = current["title"]
-    if current.get("entrypoint"):
-        # Keep mock code entrypoints consistent with mock draft functions.
-        pass
-    base["fix_summary"] = "Rebuilt reference solution, tests and a PUBLIC-safe bug so validation can pass."
-    return base
+    report = meta.get("validation_report") if isinstance(meta.get("validation_report"), dict) else {}
+    if not current:
+        base = _mock_challenge_draft({
+            "brief": "two sum",
+            "difficulty": "MEDIUM",
+            "language": "python",
+        })
+        base["fix_summary"] = "Built a known-good draft (no current challenge provided)."
+        return base
+    # Keep problem identity; only patch fields that failed validation.
+    draft = dict(current)
+    reasons = " ".join(str(r) for r in (report.get("reasons") or [])).lower()
+    ref = str(current.get("reference_solution") or "")
+    bug = current.get("bug") if isinstance(current.get("bug"), dict) else None
+    if "reference" in reasons or "crashed" in reasons or "failed tests" in reasons:
+        draft["reference_solution"] = ref
+    if bug and str(bug.get("buggy_code") or "").strip():
+        draft["bug"] = bug
+    elif current.get("test_cases"):
+        draft["bug"] = {
+            "title": "Injected regression",
+            "description": "Subtle edge-case bug for DEBUG tests.",
+            "buggy_code": ref or "def solve(*args):\n    return None\n",
+            "hint": "Check edge cases covered only by DEBUG tests.",
+        }
+    if "debug" in reasons or "buggy" in reasons or not (draft.get("bug") or {}).get("buggy_code"):
+        draft = _apply_surgical_debug_bug(draft)
+    draft["fix_summary"] = "Preserved problem intent; injected a DEBUG-only regression where needed (mock provider)."
+    return draft
+
+
+def _mock_challenge_fix_chat(meta: dict | None = None) -> dict[str, Any]:
+    """Offline chat repair: explain + apply surgical DEBUG bug when that is the failure."""
+    meta = meta or {}
+    current = meta.get("current") if isinstance(meta.get("current"), dict) else {}
+    report = meta.get("validation_report") if isinstance(meta.get("validation_report"), dict) else {}
+    reasons = [str(r) for r in (report.get("reasons") or [])]
+    blob = " ".join(reasons).lower()
+    msg = str(meta.get("message") or "").lower()
+    wants_fix = any(w in msg for w in ("fix", "repair", "apply", "bug", "debug", "please", "yes")) or not msg
+    if ("debug" in blob or "buggy" in blob) and wants_fix and current:
+        patched = _apply_surgical_debug_bug(dict(current))
+        return {
+            "reply": (
+                "The reference already passes. The buggy version still passed every DEBUG test, "
+                "so I injected a DEBUG-only special-case regression. Re-validate to confirm."
+            ),
+            "apply_changes": True,
+            "patch": {
+                "starter_code": patched.get("starter_code"),
+                "reference_solution": patched.get("reference_solution"),
+                "bug": patched.get("bug"),
+                "test_cases": patched.get("test_cases"),
+                "language_variants": patched.get("language_variants"),
+            },
+            "fix_summary": "Injected a DEBUG-only regression into buggy_code.",
+        }
+    return {
+        "reply": (
+            "Validation needs the buggy code to fail at least one DEBUG test while still passing PUBLIC. "
+            "Tell me to fix the bug (or paste what you want changed) and I will apply a patch."
+        ),
+        "apply_changes": False,
+        "patch": None,
+        "fix_summary": "",
+    }
+
+
+def _merge_repair_onto_current(current: dict[str, Any], draft: dict[str, Any]) -> dict[str, Any]:
+    """Keep problem identity from `current`; take executable fixes from `draft`."""
+    merged = dict(draft)
+    # Never let the model silently change identity fields.
+    for key in ("title", "statement", "language", "entrypoint", "difficulty"):
+        if current.get(key) not in (None, ""):
+            merged[key] = current[key]
+    # Duration / budget: prefer current when draft omitted them.
+    for key in ("default_duration_min", "default_token_budget"):
+        if draft.get(key) in (None, "") and current.get(key) not in (None, ""):
+            merged[key] = current[key]
+    # Never drop the bug if the current challenge had one.
+    cur_bug = current.get("bug") if isinstance(current.get("bug"), dict) else None
+    new_bug = draft.get("bug") if isinstance(draft.get("bug"), dict) else None
+    if cur_bug and str(cur_bug.get("buggy_code") or "").strip():
+        if not (new_bug and str(new_bug.get("buggy_code") or "").strip()):
+            merged["bug"] = cur_bug
+    # Keep at least PUBLIC+DEBUG coverage if the model returned a thin suite.
+    cur_tests = current.get("test_cases") if isinstance(current.get("test_cases"), list) else []
+    new_tests = draft.get("test_cases") if isinstance(draft.get("test_cases"), list) else []
+    cur_kinds = {str(t.get("kind") or "").upper() for t in cur_tests if isinstance(t, dict)}
+    new_kinds = {str(t.get("kind") or "").upper() for t in new_tests if isinstance(t, dict)}
+    if "DEBUG" in cur_kinds and "DEBUG" not in new_kinds and cur_tests:
+        merged["test_cases"] = cur_tests
+    if not new_tests and cur_tests:
+        merged["test_cases"] = cur_tests
+    if not str(merged.get("reference_solution") or "").strip() and current.get("reference_solution"):
+        merged["reference_solution"] = current["reference_solution"]
+    if not str(merged.get("starter_code") or "").strip() and current.get("starter_code"):
+        merged["starter_code"] = current["starter_code"]
+    return merged
 
 
 def normalize_challenge_draft(raw: dict[str, Any], *, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -658,6 +1068,11 @@ def normalize_challenge_draft(raw: dict[str, Any], *, defaults: dict[str, Any] |
     if "PUBLIC" not in kinds:
         raise ValueError("AI draft needs at least one PUBLIC test.")
     bug_raw = raw.get("bug") if isinstance(raw.get("bug"), dict) else None
+    if not (bug_raw and str(bug_raw.get("buggy_code") or "").strip()):
+        # Prefer a bug carried via defaults (current challenge) so Fix with AI cannot delete it.
+        fallback_bug = defaults.get("bug") if isinstance(defaults.get("bug"), dict) else None
+        if fallback_bug and str(fallback_bug.get("buggy_code") or "").strip():
+            bug_raw = fallback_bug
     bug = None
     if bug_raw and str(bug_raw.get("buggy_code") or "").strip():
         bug = {
@@ -690,7 +1105,7 @@ def normalize_challenge_draft(raw: dict[str, Any], *, defaults: dict[str, Any] |
     starter = str(raw.get("starter_code") or "").strip()
     if not starter:
         starter = language_module.starter_stub(code_lang, entrypoint)
-    return {
+    out = {
         "title": title,
         "statement": statement,
         "difficulty": difficulty,
@@ -703,6 +1118,9 @@ def normalize_challenge_draft(raw: dict[str, Any], *, defaults: dict[str, Any] |
         "test_cases": tests,
         "bug": bug,
     }
+    if language == language_module.ANY_LANGUAGE and isinstance(raw.get("language_variants"), dict):
+        out["language_variants"] = raw["language_variants"]
+    return out
 
 
 def _merge_llm_usage(primary: LLMResult, extra: LLMResult) -> LLMResult:
@@ -783,7 +1201,8 @@ def draft_challenge(
             "Write those three code fields entirely in the code language above "
             "(e.g. Python uses def, JavaScript uses function/module.exports, Java uses a Solution class). "
             "Do not leave Python `def` code when the code language is javascript or java. "
-            "When language is `any`, still author executable Python for tests; candidates may pick another language later."
+            "When language is `any`, still author executable Python for the top-level code fields; "
+            "JavaScript and Java variants are generated in a follow-up step and stored for candidates."
         ),
         (
             f"Suggested difficulty from the brief: {detected_difficulty}."
@@ -829,6 +1248,9 @@ def draft_challenge(
             brief=brief, difficulty=fallback_difficulty, language=language,
             title_hint=title_hint, entrypoint_hint=entrypoint_hint,
         )
+        draft, variant_result = ensure_language_variants_on_draft(draft, provider=provider)
+        if variant_result is not None:
+            result = _merge_llm_usage(result, variant_result)
         result.provider = f"{result.provider or 'mock'}-template-fallback"
         result.error = "AI unavailable; filled a starter template from your brief."
         return draft, result
@@ -855,7 +1277,11 @@ def draft_challenge(
 
     if raw is not None:
         try:
-            return normalize_challenge_draft(raw, defaults=defaults), result
+            draft = normalize_challenge_draft(raw, defaults=defaults)
+            draft, variant_result = ensure_language_variants_on_draft(draft, provider=provider)
+            if variant_result is not None:
+                result = _merge_llm_usage(result, variant_result)
+            return draft, result
         except ValueError:
             logger.warning("Challenge draft JSON parsed but failed normalization; using template fallback.")
 
@@ -863,6 +1289,9 @@ def draft_challenge(
         brief=brief, difficulty=fallback_difficulty, language=language,
         title_hint=title_hint, entrypoint_hint=entrypoint_hint,
     )
+    draft, variant_result = ensure_language_variants_on_draft(draft, provider=provider)
+    if variant_result is not None:
+        result = _merge_llm_usage(result, variant_result)
     result.provider = f"{result.provider}-template-fallback"
     result.error = "AI reply was incomplete; filled a starter template from your brief. Review and edit before Validate."
     logger.warning("challenge_author fell back to template (brief=%r provider=%s)", brief[:80], result.provider)
@@ -873,12 +1302,13 @@ def repair_challenge(
     *,
     current: dict[str, Any],
     validation_report: dict[str, Any],
-    max_output_tokens: int = 6000,
+    max_output_tokens: int = 7000,
     provider=None,
 ) -> tuple[dict[str, Any], str, LLMResult]:
     """Ask the LLM to repair a failing challenge draft. Returns (draft, fix_summary, llm_result).
 
-    Always returns a usable draft (template fallback if model JSON is unusable).
+    Preserves problem identity (title/statement/language/entrypoint/bug). Does **not**
+    replace the challenge with an unrelated template when the model fails — raises ValueError instead.
     """
     system = PROMPTS["challenge_fix"]
     reasons = validation_report.get("reasons") or []
@@ -897,12 +1327,16 @@ def repair_challenge(
             "bug": current.get("bug"),
         },
         "failure_reasons": reasons,
+        "instructions": (
+            "Keep the same problem. Fix only what the failure_reasons require. "
+            "Always return a bug with buggy_code. Never switch to a different example problem."
+        ),
     }
     messages = [{
         "role": "user",
         "content": (
             "Validation failed. Return one complete fixed JSON object so validation passes.\n\n"
-            + json.dumps(payload, default=str)[:10000]
+            + json.dumps(payload, default=str)[:24000]
         ),
     }]
     meta = {"current": current, "validation_report": validation_report, "json_object": True, "brief": current.get("title") or ""}
@@ -913,6 +1347,7 @@ def repair_challenge(
         "entrypoint": current.get("entrypoint"),
         "default_duration_min": current.get("default_duration_min"),
         "default_token_budget": current.get("default_token_budget"),
+        "bug": current.get("bug"),
     }
 
     result = generate("challenge_fix", system, messages, max_output_tokens=max_output_tokens, meta=meta, provider=provider)
@@ -927,7 +1362,8 @@ def repair_challenge(
                     "Return ONLY a complete minified JSON challenge with keys "
                     "title,statement,difficulty,language,entrypoint,starter_code,reference_solution,"
                     "default_duration_min,default_token_budget,test_cases,bug,fix_summary. "
-                    f"Fix these issues: {'; '.join(reasons)[:800]}"
+                    "Keep the same title/statement/language/entrypoint. Always include bug.buggy_code. "
+                    f"Fix these issues: {'; '.join(reasons)[:1200]}"
                 ),
             }],
             max_output_tokens=max_output_tokens,
@@ -937,23 +1373,129 @@ def repair_challenge(
         result = _merge_llm_usage(result, retry)
         raw = parse_json_object(retry.text)
 
+    # Mock provider may return a structured repair via meta-driven path when text is empty.
+    if raw is None and result.provider == "mock":
+        raw = _mock_challenge_fix(meta)
+
     if raw is not None:
         fix_summary = str(raw.pop("fix_summary", "") or "").strip() or "Applied AI repairs to make validation pass."
         try:
-            return normalize_challenge_draft(raw, defaults=defaults), fix_summary, result
-        except ValueError:
-            logger.warning("challenge_fix JSON normalized failed; using template fallback.")
+            draft = normalize_challenge_draft(raw, defaults=defaults)
+            draft = _merge_repair_onto_current(current, draft)
+            reasons_blob = " ".join(str(r) for r in reasons).lower()
+            if "debug" in reasons_blob or "buggy" in reasons_blob:
+                draft = _apply_surgical_debug_bug(draft)
+                if "debug" not in fix_summary.lower():
+                    fix_summary = (fix_summary + " Ensured buggy_code fails at least one DEBUG test.").strip()
+            return draft, fix_summary, result
+        except ValueError as exc:
+            logger.warning("challenge_fix JSON normalized failed: %s", exc)
+            result.error = str(exc)
+            raise ValueError(f"AI fix returned an invalid challenge draft: {exc}") from exc
 
-    draft = _template_challenge_from_brief(
-        brief=str(current.get("title") or current.get("entrypoint") or "two sum"),
-        difficulty=str(current.get("difficulty") or "MEDIUM"),
-        language=str(current.get("language") or "python"),
-        title_hint=current.get("title"),
-        entrypoint_hint=None,
+    result.error = result.error or "AI fix reply was incomplete or not valid JSON."
+    raise ValueError(
+        "AI could not produce a usable fix for this challenge. "
+        "Edit the reference solution, tests or buggy code manually, then Validate again."
     )
-    result.provider = f"{result.provider or 'mock'}-template-fallback"
-    result.error = "AI fix reply was incomplete; applied a known-good starter template."
-    return draft, "Rebuilt challenge from a safe template after AI JSON was unusable.", result
+
+
+def fix_challenge_chat(
+    *,
+    current: dict[str, Any],
+    validation_report: dict[str, Any],
+    message: str,
+    history: list[dict[str, str]] | None = None,
+    max_output_tokens: int = 5000,
+    provider=None,
+) -> tuple[dict[str, Any], LLMResult]:
+    """Conversational repair. Returns (chat_payload, llm_result).
+
+    chat_payload: {reply, apply_changes, patch|None, fix_summary}
+    """
+    system = PROMPTS["challenge_fix_chat"]
+    reasons = validation_report.get("reasons") or []
+    history = history or []
+    transcript = []
+    for turn in history[-8:]:
+        role = str(turn.get("role") or "user")
+        if role not in {"user", "assistant"}:
+            role = "user"
+        content = str(turn.get("content") or "").strip()
+        if content:
+            transcript.append({"role": role, "content": content[:2000]})
+    context = {
+        "failure_reasons": reasons,
+        "validation": {
+            "ok": validation_report.get("ok"),
+            "reference": validation_report.get("reference"),
+            "bug": validation_report.get("bug"),
+            "variants": validation_report.get("variants"),
+        },
+        "current_challenge": {
+            "title": current.get("title"),
+            "statement": (current.get("statement") or "")[:800],
+            "difficulty": current.get("difficulty"),
+            "language": current.get("language"),
+            "entrypoint": current.get("entrypoint"),
+            "starter_code": (current.get("starter_code") or "")[:1500],
+            "reference_solution": (current.get("reference_solution") or "")[:2500],
+            "bug": current.get("bug"),
+            "test_cases": current.get("test_cases"),
+            "language_variants": current.get("language_variants"),
+        },
+        "admin_message": message,
+    }
+    messages = list(transcript)
+    messages.append({
+        "role": "user",
+        "content": (
+            "Help fix this challenge. Prefer apply_changes=true with a concrete patch when the fix is clear.\n\n"
+            + json.dumps(context, default=str)[:22000]
+        ),
+    })
+    meta = {
+        "json_object": True,
+        "current": current,
+        "validation_report": validation_report,
+        "message": message,
+    }
+    result = generate(
+        "challenge_fix_chat", system, messages, max_output_tokens=max_output_tokens, meta=meta, provider=provider,
+    )
+    raw = parse_json_object(result.text) if result.text else None
+    if raw is None:
+        raw = _mock_challenge_fix_chat(meta)
+        if result.provider not in {"mock", "mock-fallback"}:
+            result = _merge_llm_usage(result, LLMResult(text=json.dumps(raw), provider="mock-fallback"))
+
+    reply = str(raw.get("reply") or "").strip() or "I looked at the validation failure."
+    apply_changes = bool(raw.get("apply_changes"))
+    patch = raw.get("patch") if isinstance(raw.get("patch"), dict) else None
+    fix_summary = str(raw.get("fix_summary") or "").strip()
+
+    # If the model talked but the failure is clearly a DEBUG bug miss, force a surgical patch.
+    reasons_blob = " ".join(str(r) for r in reasons).lower()
+    if (not apply_changes or not patch) and ("does not fail any debug" in reasons_blob or "failing debug tests: none" in reasons_blob):
+        if any(w in message.lower() for w in ("fix", "repair", "apply", "bug", "please", "yes", "do it")) or not history:
+            patched = _apply_surgical_debug_bug(dict(current))
+            apply_changes = True
+            patch = {
+                "starter_code": patched.get("starter_code"),
+                "reference_solution": patched.get("reference_solution"),
+                "bug": patched.get("bug"),
+                "test_cases": patched.get("test_cases"),
+                "language_variants": patched.get("language_variants"),
+            }
+            fix_summary = fix_summary or "Injected a DEBUG-only regression into buggy_code."
+            reply = reply + " I also prepared a DEBUG-only bug patch to apply."
+
+    return {
+        "reply": reply,
+        "apply_changes": apply_changes,
+        "patch": patch,
+        "fix_summary": fix_summary,
+    }, result
 
 
 # --------------------------------------------------------------------------

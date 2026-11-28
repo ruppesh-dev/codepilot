@@ -19,6 +19,9 @@ __all__ = [
     "ChallengeAssistRequest",
     "ChallengeAssistResponse",
     "ChallengeFixResponse",
+    "ChallengeFixChatRequest",
+    "ChallengeFixChatTurn",
+    "ChallengeFixChatResponse",
     "AssessmentChallengeInput",
     "AssessmentChallengeResponse",
     "AssessmentCreate",
@@ -62,6 +65,7 @@ class OrgChallengeDetail(OrgChallengeItem):
     statement: str
     starter_code: str
     reference_solution: str | None = None
+    language_variants: dict[str, Any] | None = None
     rubric_weights: dict[str, int] = Field(default_factory=dict)
     validation_report: dict | None = None
     test_cases: list[TestCaseResponse] = Field(default_factory=list)
@@ -92,6 +96,21 @@ class ChallengeFixResponse(BaseModel):
     usage: dict[str, Any]
     validation_ok: bool
     note: str = "AI applied fixes and re-ran validation. Review before publishing."
+
+
+# Re-export chat contracts from platform (same shape; challenge detail type differs in response).
+from schemas.platform_schema import ChallengeFixChatRequest, ChallengeFixChatTurn  # noqa: E402
+
+
+class ChallengeFixChatResponse(BaseModel):
+    reply: str
+    applied: bool = False
+    validation_ok: bool = False
+    fix_summary: str = ""
+    provider: str = "mock"
+    usage: dict[str, Any] = Field(default_factory=dict)
+    challenge: OrgChallengeDetail | None = None
+    note: str = ""
 
 
 class AssessmentChallengeInput(BaseModel):

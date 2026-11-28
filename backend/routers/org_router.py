@@ -16,6 +16,8 @@ from schemas.org_schema import (
     CandidateBatchResponse,
     ChallengeAssistRequest,
     ChallengeAssistResponse,
+    ChallengeFixChatRequest,
+    ChallengeFixChatResponse,
     ChallengeFixResponse,
     ChallengeInput,
     InvitationResponse,
@@ -129,6 +131,16 @@ def validate_challenge(challenge_id: str, db: Session = Depends(get_session), us
 @router.post("/challenges/{challenge_id}/fix", response_model=ChallengeFixResponse)
 def fix_challenge(challenge_id: str, db: Session = Depends(get_session), user: CurrentUser = Depends(require_org_admin)):
     return org_service.fix_challenge_with_ai(db, user, challenge_id)
+
+
+@router.post("/challenges/{challenge_id}/fix-chat", response_model=ChallengeFixChatResponse)
+def fix_challenge_chat(
+    challenge_id: str,
+    payload: ChallengeFixChatRequest,
+    db: Session = Depends(get_session),
+    user: CurrentUser = Depends(require_org_admin),
+):
+    return org_service.fix_challenge_chat(db, user, challenge_id, payload)
 
 
 @router.post("/challenges/{challenge_id}/publish", response_model=OrgChallengeDetail)

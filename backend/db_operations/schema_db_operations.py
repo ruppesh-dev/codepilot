@@ -61,6 +61,9 @@ def ensure_schema(engine: Engine) -> None:
             _alter(conn, "assessments", "require_webcam", "require_webcam BOOLEAN DEFAULT 1")
             _alter(conn, "assessments", "require_mic", "require_mic BOOLEAN DEFAULT 1")
 
+        if _table_exists(conn, "challenges"):
+            _alter(conn, "challenges", "language_variants", "language_variants JSON")
+
 
 def _table_exists(conn, name: str) -> bool:
     row = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name=:n"), {"n": name}).fetchone()

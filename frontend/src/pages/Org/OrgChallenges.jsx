@@ -100,6 +100,7 @@ function ChallengeForm({ initial, onSaved, onCancel, assistPath = '/org/challeng
       language: next,
       starter_code: starterStub(next, entry),
       reference_solution: '',
+      language_variants: null,
       bug: { ...(form.bug || BLANK.bug), buggy_code: '' },
     })
     const label = languageLabel(next)
@@ -107,7 +108,7 @@ function ChallengeForm({ initial, onSaved, onCancel, assistPath = '/org/challeng
       tone: 'info',
       text:
         next === 'any'
-          ? 'Language set to Any — candidates choose at start. Starter template reset (Python for tests).'
+          ? 'Language set to Any — backend keeps Python + JavaScript + Java starters/solutions/bugs; candidates switch language in the portal (statement stays the same).'
           : `Language set to ${label}. Candidate editor will show a ${label} starter template.`,
     })
   }
@@ -135,6 +136,7 @@ function ChallengeForm({ initial, onSaved, onCancel, assistPath = '/org/challeng
         entrypoint: d.entrypoint,
         starter_code: d.starter_code || starterStub(detected, d.entrypoint || 'solve'),
         reference_solution: d.reference_solution || '',
+        language_variants: d.language_variants || null,
         default_duration_min: d.default_duration_min ?? 75,
         default_token_budget: d.default_token_budget ?? 20000,
         test_cases: (d.test_cases || []).map((t) => ({
@@ -232,7 +234,7 @@ function ChallengeForm({ initial, onSaved, onCancel, assistPath = '/org/challeng
                 <option>HARD</option>
               </Select>
             </Field>
-            <Field label="Language" hint="If the brief names a language, AI fills this automatically. Changing it updates the candidate starter template.">
+            <Field label="Language" hint="Any = candidates pick Python/JS/Java; AI authors all three variants. A single language locks the workspace.">
               <Select value={form.language} onChange={onLanguageChange}>
                 {CHALLENGE_LANGUAGES.map((opt) => (
                   <option key={opt.id} value={opt.id}>{opt.label}</option>
@@ -340,16 +342,56 @@ function ValidationBusy({ active }) {
   )
 }
 
-function ValidationReport({ report, onFix, fixing }) {
+function ValidationReport({ report, onFix, fixing, challengeId, onChallengeUpdated }) {
+  const [chat, setChat] = useState([])
+  const [draft, setDraft] = useState('Fix the buggy code so it fails at least one DEBUG test but still passes PUBLIC.')
+  const [chatBusy, setChatBusy] = useState(false)
+  const [chatNote, setChatNote] = useState(null)
+
   if (!report) return <p className="subtle">Not validated yet. Click Validate to run the reference solution and bug checks.</p>
   const ref = report.reference
   const reasons = report.reasons || []
+  const skipped = Boolean(report.skipped_execution)
+
+  async function sendChat(e) {
+    e?.preventDefault?.()
+    if (!challengeId || !draft.trim() || chatBusy) return
+    const message = draft.trim()
+    setChatBusy(true)
+    setChatNote(null)
+    const history = chat.map((m) => ({ role: m.role, content: m.content }))
+    setChat((prev) => [...prev, { role: 'user', content: message }])
+    setDraft('')
+    try {
+      const res = await api.post(`/org/challenges/${challengeId}/fix-chat`, {
+        message,
+        history,
+        apply: true,
+      })
+      setChat((prev) => [...prev, { role: 'assistant', content: res.reply || '(no reply)' }])
+      if (res.challenge && onChallengeUpdated) onChallengeUpdated(res.challenge)
+      setChatNote({
+        tone: res.validation_ok ? 'success' : (res.applied ? 'warning' : 'info'),
+        text: [res.fix_summary, res.note].filter(Boolean).join(' ') || (res.applied ? 'Patch applied.' : 'AI replied — no patch applied yet.'),
+      })
+    } catch (err) {
+      setChat((prev) => [...prev, { role: 'assistant', content: err.detail || 'Chat fix failed.' }])
+      setChatNote({ tone: 'danger', text: err.detail || 'Chat fix failed.' })
+    } finally {
+      setChatBusy(false)
+    }
+  }
+
   return (
     <div className="stack">
-      <Alert tone={report.ok ? 'success' : 'danger'}>
+      <Alert tone={report.ok ? (skipped ? 'warning' : 'success') : 'danger'}>
         {report.ok
-          ? 'Validation passed: reference solves every test and the bug fails only debug tests.'
-          : 'Validation failed. See why below — edit manually or use Fix with AI (Hexaware or your BYOM model).'}
+          ? (skipped
+            ? (report.note || 'Structural check only — automated tests were skipped (runtime not installed on this server).')
+            : (report.variants
+              ? 'Validation passed for available language variants (shared tests; per-language reference + bug).'
+              : 'Validation passed: reference solves every test and the bug fails only debug tests.'))
+          : 'Validation failed. See why below — chat with AI to fix it, use one-shot Fix with AI, or edit manually.'}
         <span className="subtle"> · {formatDate(report.validated_at)}</span>
       </Alert>
       {!report.ok && reasons.length > 0 && (
@@ -388,9 +430,38 @@ function ValidationReport({ report, onFix, fixing }) {
       )}
       {!report.ok && onFix && (
         <div className="form-actions">
-          <Button type="button" variant="secondary" onClick={onFix} disabled={fixing}>
+          <Button type="button" variant="secondary" onClick={onFix} disabled={fixing || chatBusy}>
             <Sparkles strokeWidth={1.5} /> {fixing ? 'AI is fixing…' : 'Fix with AI'}
           </Button>
+        </div>
+      )}
+      {!report.ok && challengeId && (
+        <div className="stack" style={{ borderTop: '1px solid var(--border, #ddd)', paddingTop: 12 }}>
+          <span className="field__label">Fix chat</span>
+          <p className="subtle">Describe what to change (e.g. “make the bug fail the first DEBUG test”). AI can apply a patch and re-validate.</p>
+          <div className="stack" style={{ maxHeight: 220, overflow: 'auto', gap: 8 }}>
+            {chat.length === 0 && <p className="subtle">No messages yet.</p>}
+            {chat.map((m, i) => (
+              <div key={i} className="subtle" style={{ whiteSpace: 'pre-wrap' }}>
+                <strong>{m.role === 'user' ? 'You' : 'AI'}:</strong> {m.content}
+              </div>
+            ))}
+          </div>
+          {chatNote && <Alert tone={chatNote.tone}>{chatNote.text}</Alert>}
+          <form className="stack" onSubmit={sendChat}>
+            <Textarea
+              rows={3}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Tell AI how to fix validation…"
+              disabled={chatBusy}
+            />
+            <div className="form-actions">
+              <Button type="submit" disabled={chatBusy || !draft.trim()}>
+                <Sparkles strokeWidth={1.5} /> {chatBusy ? 'Working…' : 'Send & apply'}
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>
@@ -416,7 +487,7 @@ function toEditForm(d) {
   }
 }
 
-function ChallengePreviewBody({ p, canAuthor, busy, onClone, onEdit, onValidate, onPublish, onDelete, onFix }) {
+function ChallengePreviewBody({ p, canAuthor, busy, onClone, onEdit, onValidate, onPublish, onDelete, onFix, onChallengeUpdated }) {
   if (!p) return null
   const validating = busy === 'validate'
   const fixing = busy === 'fix'
@@ -551,6 +622,8 @@ function ChallengePreviewBody({ p, canAuthor, busy, onClone, onEdit, onValidate,
               report={p.validation_report}
               onFix={canAuthor ? onFix : undefined}
               fixing={fixing}
+              challengeId={canAuthor ? p.id : undefined}
+              onChallengeUpdated={onChallengeUpdated}
             />
           )}
         </section>
@@ -800,6 +873,20 @@ function OrgChallenges() {
             onPublish={() => act('publish')}
             onDelete={() => removeChallenge(p.id, p.title)}
             onFix={fixWithAi}
+            onChallengeUpdated={(d) => {
+              const validated = Boolean(d.validated || d.validation_report?.ok)
+              preview.setData({
+                ...d,
+                validated,
+                validation_report: d.validation_report
+                  ? { ...d.validation_report, ok: Boolean(d.validation_report.ok) }
+                  : d.validation_report,
+              })
+              lib.reload()
+              if (validated) {
+                setMsg({ tone: 'success', text: 'Validation passed after AI chat fix. You can publish.' })
+              }
+            }}
           />
         )}
       </Modal>
