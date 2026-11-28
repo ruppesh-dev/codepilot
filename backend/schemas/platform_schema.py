@@ -17,7 +17,7 @@ class EntitlementInput(BaseModel):
     max_tokens_per_session: int = Field(default=30000, gt=0)
     # 0 allowed for BYOM (no Hexaware quota). Managed orgs must use a positive value.
     monthly_token_quota: int = Field(default=5_000_000, ge=0)
-    allowed_languages: list[str] = Field(default_factory=lambda: ["python"])
+    allowed_languages: list[str] = Field(default_factory=lambda: ["python", "javascript", "java"])
 
 
 class ByomConnectionInput(BaseModel):
@@ -137,6 +137,9 @@ class ChallengeInput(BaseModel):
     entrypoint: str = Field(min_length=1, max_length=80)
     starter_code: str = ""
     reference_solution: str = ""
+    # When language=any: {python|javascript|java → {entrypoint,starter_code,reference_solution,bug}}.
+    # Shared across languages: statement + test args/expected.
+    language_variants: dict[str, Any] | None = None
     default_duration_min: int = Field(default=90, gt=0)
     default_token_budget: int = Field(default=20000, gt=0)
     rubric_weights: dict[str, int] | None = None
@@ -186,6 +189,7 @@ class ChallengeDetail(ChallengeSummary):
     statement: str
     starter_code: str
     reference_solution: str | None
+    language_variants: dict[str, Any] | None = None
     rubric_weights: dict[str, int]
     validation_report: dict | None
     test_cases: list[TestCaseResponse]
@@ -220,6 +224,29 @@ class ChallengeFixResponse(BaseModel):
     usage: dict[str, Any]
     validation_ok: bool
     note: str = "AI applied fixes and re-ran validation. Review before publishing."
+
+
+class ChallengeFixChatTurn(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChallengeFixChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[ChallengeFixChatTurn] = Field(default_factory=list)
+    # When true (default), apply AI patch if provided and re-validate.
+    apply: bool = True
+
+
+class ChallengeFixChatResponse(BaseModel):
+    reply: str
+    applied: bool = False
+    validation_ok: bool = False
+    fix_summary: str = ""
+    provider: str = "mock"
+    usage: dict[str, Any] = Field(default_factory=dict)
+    challenge: ChallengeDetail | None = None
+    note: str = ""
 
 
 # ---- AI & analytics ----------------------------------------------------------

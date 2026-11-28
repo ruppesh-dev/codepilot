@@ -4,7 +4,7 @@ export const CHALLENGE_LANGUAGES = [
   { id: 'python', label: 'Python', short: 'Python' },
   { id: 'javascript', label: 'JavaScript', short: 'JavaScript' },
   { id: 'java', label: 'Java', short: 'Java' },
-  { id: 'any', label: 'Any (candidate chooses)', short: 'Any' },
+  { id: 'any', label: 'Any (candidate chooses Python / JavaScript / Java)', short: 'Any' },
 ]
 
 export function languageLabel(id, { short = false } = {}) {
@@ -13,7 +13,10 @@ export function languageLabel(id, { short = false } = {}) {
   return short ? row.short : row.label
 }
 
-/** Language used for authored code when challenge.language is `any` (tests still run in Python). */
+/**
+ * Language used for top-level authored code when challenge.language is `any`.
+ * Backend also stores javascript + java variants; candidates switch among them.
+ */
 export function authoringLanguage(challengeLanguage) {
   return challengeLanguage === 'any' ? 'python' : challengeLanguage || 'python'
 }

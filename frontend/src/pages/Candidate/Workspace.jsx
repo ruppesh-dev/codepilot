@@ -178,7 +178,7 @@ function CustomInputRunner({ code, entrypoint, canRun, disabled, onSessionExpire
           <Play strokeWidth={1.5} /> {running ? 'Running...' : 'Run custom input'}
         </Button>
       </form>
-      {!canRun && <p className="subtle">Custom input execution is available for Python only.</p>}
+      {!canRun && <p className="subtle">Custom input execution is not available for this language on the server right now.</p>}
       {error && <Alert tone="danger">{error}</Alert>}
       {result && (
         <div className="custom-runner__output" role="status">
@@ -886,7 +886,7 @@ function Workspace() {
             }
           >
             {state.challenge.can_run_tests === false && (
-              <Alert tone="warning">Automated tests run for Python only right now. You can still edit and submit in this language.</Alert>
+              <Alert tone="warning">Automated tests are unavailable for this language on the server (runtime missing). You can still edit and submit.</Alert>
             )}
             <Suspense fallback={<div className="code-editor code-editor--loading" aria-busy="true" />}>
               <CodeEditor

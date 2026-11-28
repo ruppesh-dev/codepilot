@@ -35,12 +35,15 @@ from config.config import settings
 logger = logging.getLogger(__name__)
 
 WORKER_PATH = Path(__file__).resolve().parent / "execution_worker.py"
+WORKER_JS_PATH = Path(__file__).resolve().parent / "execution_worker_js.js"
 RESULT_FILE = "results.json"
 RESULT_MAX_BYTES = 2_000_000
 FILE_SIZE_LIMIT = 2_000_000  # bytes a program may write
 _DETECT_TTL = 60.0
 _cache: dict = {"at": 0.0, "info": None}
 _PROCESS_ENV = {"PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0", "LANG": "C.UTF-8"}
+# Node needs a slightly richer PATH so `node` resolves on typical installs.
+_JS_ENV = {**_PROCESS_ENV, "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}
 
 
 @dataclass(frozen=True)
@@ -189,8 +192,70 @@ def _run_docker(workdir: Path, entrypoint: str, image: str) -> str | None:
     return _wait(proc, ex.total_timeout_sec + 5, kill)  # +5s: container start-up
 
 
-def run(code: str, entrypoint: str, calls: list[dict]) -> tuple[dict | None, str | None]:
-    """Run `code` against `calls` ([{"id", "args"}]) in the active sandbox. Returns (worker payload | None, error)."""
+def _read_results(workdir: Path, failure: str | None) -> tuple[dict | None, str | None]:
+    result = workdir / RESULT_FILE
+    size = result.stat().st_size if result.is_file() else 0
+    if size > RESULT_MAX_BYTES:
+        return None, "The program produced too much output"
+    if size > 0:  # the worker pre-creates an empty file, so an empty file means it never got to write results
+        try:
+            return json.loads(result.read_text(encoding="utf-8")), None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return None, failure or "Runner produced unreadable output"
+    return None, failure or "Runner produced no output"
+
+
+def _run_process_js(workdir: Path, entrypoint: str) -> str | None:
+    """Run the Node worker. Skip RLIMIT_AS — V8 aborts under tight address-space caps."""
+    if not shutil.which("node"):
+        return "Node.js is not installed on this server (needed for JavaScript tests)."
+    ex = settings.execution
+    cmd = ["node", "--max-old-space-size=" + str(max(128, ex.memory_limit_mb)),
+           str(WORKER_JS_PATH), str(workdir), entrypoint, str(ex.per_test_timeout_sec)]
+    proc = subprocess.Popen(
+        cmd, cwd=workdir, env=_JS_ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return _wait(proc, ex.total_timeout_sec, lambda: os.killpg(proc.pid, signal.SIGKILL))
+
+
+def _run_java_harness(workdir: Path, entrypoint: str) -> str | None:
+    from modules.execution_worker_java import run_java
+    return run_java(workdir, entrypoint, settings.execution.per_test_timeout_sec)
+
+
+def run(
+    code: str,
+    entrypoint: str,
+    calls: list[dict],
+    *,
+    language: str = "python",
+) -> tuple[dict | None, str | None]:
+    """Run `code` against `calls` ([{"id", "args"}]) in the active sandbox. Returns (worker payload | None, error).
+
+    language: python | javascript | java. JS/Java always use the restricted process runner
+    (the Docker image is Python-only).
+    """
+    lang = (language or "python").strip().lower()
+    if lang == "any":
+        lang = "python"
+
+    if lang == "javascript":
+        with tempfile.TemporaryDirectory(prefix="exec_js_") as tmp:
+            workdir = Path(tmp)
+            (workdir / "solution.js").write_text(code, encoding="utf-8")
+            (workdir / "calls.json").write_text(json.dumps(calls), encoding="utf-8")
+            failure = _run_process_js(workdir, entrypoint)
+            return _read_results(workdir, failure)
+
+    if lang == "java":
+        with tempfile.TemporaryDirectory(prefix="exec_java_") as tmp:
+            workdir = Path(tmp)
+            (workdir / "solution.java").write_text(code, encoding="utf-8")
+            (workdir / "calls.json").write_text(json.dumps(calls), encoding="utf-8")
+            failure = _run_java_harness(workdir, entrypoint)
+            return _read_results(workdir, failure)
+
     info = detect()
     if info.mode == "unavailable":
         return None, info.reason
@@ -199,13 +264,4 @@ def run(code: str, entrypoint: str, calls: list[dict]) -> tuple[dict | None, str
         (workdir / "solution.py").write_text(code, encoding="utf-8")
         (workdir / "calls.json").write_text(json.dumps(calls), encoding="utf-8")
         failure = _run_docker(workdir, entrypoint, info.image) if info.mode == "docker" else _run_process(workdir, entrypoint)
-        result = workdir / RESULT_FILE
-        size = result.stat().st_size if result.is_file() else 0
-        if size > RESULT_MAX_BYTES:
-            return None, "The program produced too much output"
-        if size > 0:  # the worker pre-creates an empty file, so an empty file means it never got to write results
-            try:
-                return json.loads(result.read_text(encoding="utf-8")), None
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return None, failure or "Runner produced unreadable output"
-        return None, failure or "Runner produced no output"
+        return _read_results(workdir, failure)

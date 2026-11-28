@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import re
+import shutil
 
 LANGUAGE_OPTIONS: dict[str, dict[str, str | bool]] = {
     "python": {"label": "Python", "ext": "py", "executable": True},
-    "javascript": {"label": "JavaScript", "ext": "js", "executable": False},
-    "java": {"label": "Java", "ext": "java", "executable": False},
+    "javascript": {"label": "JavaScript", "ext": "js", "executable": True},
+    "java": {"label": "Java", "ext": "java", "executable": True},
 }
 
 ANY_LANGUAGE = "any"
@@ -100,22 +101,41 @@ def filename_for(language: str) -> str:
     return f"solution.{ext}"
 
 
+def runtime_available(language: str) -> bool:
+    """Whether this host can actually run automated tests for `language`."""
+    lang = normalize_language(language)
+    if lang == "python":
+        return True
+    if lang == "javascript":
+        return bool(shutil.which("node"))
+    if lang == "java":
+        return bool(shutil.which("javac") and shutil.which("java"))
+    return False
+
+
 def is_executable(language: str) -> bool:
     lang = normalize_language(language)
     if lang == ANY_LANGUAGE:
         return False
-    return bool(LANGUAGE_OPTIONS.get(lang, {}).get("executable"))
+    if not bool(LANGUAGE_OPTIONS.get(lang, {}).get("executable")):
+        return False
+    return runtime_available(lang)
 
 
 def candidate_language_choices(challenge_language: str, org_allowed: list[str] | None) -> list[str]:
-    """Languages a candidate may use for this challenge."""
+    """Languages a candidate may use for this challenge.
+
+    For `any`, offer every org-allowed language among python / javascript / java.
+    The workspace switches starter + entrypoint from language_variants; shared tests keep the same I/O.
+    """
     challenge_language = normalize_language(challenge_language)
     allowed = [normalize_language(x) for x in (org_allowed or list(LANGUAGE_OPTIONS.keys()))]
     allowed = [x for x in allowed if x in LANGUAGE_OPTIONS]
     if not allowed:
         allowed = ["python"]
     if challenge_language == ANY_LANGUAGE:
-        return allowed
+        # Prefer a stable order matching LANGUAGE_OPTIONS.
+        return [lang for lang in LANGUAGE_OPTIONS if lang in allowed] or ["python"]
     if challenge_language in allowed:
         return [challenge_language]
     # Platform challenge language outside org entitlement — still lock to challenge language.
@@ -158,14 +178,22 @@ def starter_stub(language: str, entrypoint: str) -> str:
     return f"def {name}(*args):\n    # TODO\n    pass\n"
 
 
-def starter_for_challenge(challenge_language: str, selected_language: str, entrypoint: str, authored_starter: str | None) -> str:
+def starter_for_challenge(
+    challenge_language: str,
+    selected_language: str,
+    entrypoint: str,
+    authored_starter: str | None,
+    *,
+    variant_starter: str | None = None,
+) -> str:
     """Editor template shown to the candidate for the active language.
 
-    - Locked challenge: use authored starter when present, else a stub for that language.
-    - Any + Python: prefer authored starter (usually Python from authoring/tests).
-    - Any + other language: language-specific stub.
+    Prefer the per-language variant starter when present (language=any).
     """
     selected = normalize_language(selected_language)
+    if (variant_starter or "").strip():
+        text = variant_starter.strip()
+        return text if text.endswith("\n") else text + "\n"
     locked = language_locked(challenge_language)
     authored = (authored_starter or "").strip()
     if locked and normalize_language(challenge_language) == selected and authored:
