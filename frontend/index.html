@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#3C2CDA" />
+    <title>CodePilot</title>
+    <style>
+      html { background: #ffffff; }
+      html[data-theme='dark'] { background: #050a30; }
+    </style>
+    <!-- Apply the saved theme before first paint so there is no light/dark flash. Default is light. -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('aca.theme')
+          document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light')
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'light')
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

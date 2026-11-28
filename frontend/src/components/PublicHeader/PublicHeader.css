@@ -1,0 +1,40 @@
+/* No background, no border: the header is part of the page backdrop. */
+.pubhead {
+  position: relative;
+  z-index: 5;
+}
+.pubhead__inner {
+  /* Full width: logo hard left, actions hard right (overrides the centred .container max-width). */
+  max-width: none;
+  width: 100%;
+  padding-inline: clamp(16px, 3vw, 40px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 76px;
+}
+.pubhead__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-decoration: none;
+}
+.pubhead__product {
+  font-family: var(--font-heading);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+}
+.pubhead__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+@media (max-width: 560px) {
+  .pubhead__product {
+    display: none;
+  }
+}

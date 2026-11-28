@@ -1,0 +1,186 @@
+.kv {
+  display: grid;
+  /* minmax(0, 1fr) lets long values (endpoints, ids) wrap instead of pushing out of the card */
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  /* Keep rows packed at the top even when the list sits next to a taller column. */
+  align-content: start;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+.kv dt {
+  color: var(--text-subtle);
+}
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Grid cards must be allowed to shrink, otherwise wide content stretches them past the column. */
+.grid-2 > .card {
+  min-width: 0;
+}
+
+/* Dashboard cards size to their own content instead of stretching to the tallest one. */
+.dash-grid {
+  align-items: start;
+}
+
+/* Default scoring rubric, explained in plain words inside the Platform policy card. */
+.rubric {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--surface-alt);
+}
+.rubric__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.rubric__title {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+}
+.rubric__intro {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-label);
+  color: var(--text-subtle);
+  line-height: 1.45;
+}
+.rubric .table {
+  min-width: 520px;
+}
+.rubric .table td {
+  vertical-align: top;
+}
+.rubric__pts {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+.rubric__desc {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.mt {
+  margin-top: var(--space-4);
+}
+.org-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+.assign-list {
+  list-style: none;
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-small);
+}
+.assign-list label {
+  cursor: pointer;
+}
+.assign-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-alt);
+  border-radius: 8px;
+  background: var(--surface);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.assign-row:hover {
+  background: var(--surface-alt);
+}
+.assign-row--on {
+  border-color: rgba(60, 44, 218, 0.35);
+  background: rgba(60, 44, 218, 0.06);
+}
+.assign-row--busy {
+  opacity: 0.65;
+  pointer-events: none;
+}
+.assign-row__name {
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+}
+.assign-row__state {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.assign-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.challenge-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+.challenge-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.challenge-item {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--surface-alt);
+  padding: 14px 16px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-small);
+}
+.challenge-item__meta,
+.challenge-item__tests,
+.challenge-item__orgs {
+  display: block;
+  line-height: 1.35;
+}
+.challenge-item__tests {
+  margin-top: 2px;
+}
+.challenge-item:hover {
+  background: var(--surface-alt);
+}
+.challenge-item--active {
+  background: rgba(60, 44, 218, 0.08);
+  border-left: 3px solid var(--accent);
+}
+.test-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 1.4fr 1.2fr auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+.input--error {
+  border-color: var(--danger);
+}
+@media (max-width: 1000px) {
+  .challenge-layout,
+  .org-grid {
+    grid-template-columns: 1fr;
+  }
+  .test-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}

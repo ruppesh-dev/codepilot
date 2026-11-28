@@ -1,0 +1,21 @@
+.logo {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Text placeholder until the official SVG is added */
+.logo--text {
+  font-family: var(--font-heading);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.logo--blue {
+  color: var(--hx-blue);
+}
+.logo--white {
+  color: var(--hx-snow);
+}
+.logo--black {
+  color: #000;
+}

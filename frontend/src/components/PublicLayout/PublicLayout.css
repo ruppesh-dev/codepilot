@@ -1,0 +1,65 @@
+.public {
+  position: relative;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  background: var(--page-bg); /* shown for the instant before the ocean has loaded */
+}
+/* Fixed, viewport-sized backdrop behind everything. */
+.public__bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+/* Soft wash behind the left/centre so text stays readable on top of the particles. */
+.public__veil {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 58% 62% at 24% 52%, color-mix(in srgb, var(--bg) 82%, transparent), transparent 74%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg) 40%, transparent), transparent 30%);
+}
+.public > :not(.public__bg) {
+  position: relative;
+  z-index: 1;
+}
+.public__main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.public__page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Text that sits directly on the particle ocean: full-strength colour, a touch heavier, and a soft halo in the page colour
+   so a dot passing behind a letter never swallows it. (The default muted/light styles are meant for plain backgrounds.) */
+.on-ocean {
+  --halo: color-mix(in srgb, var(--bg) 94%, transparent);
+  text-shadow:
+    0 0 8px var(--halo),
+    0 0 20px var(--halo),
+    0 0 36px var(--halo);
+}
+.on-ocean .eyebrow {
+  font-size: 1rem;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.01em;
+}
+/* The halo is for plain text only: buttons and chips already have their own solid/frosted backing. */
+.on-ocean .btn,
+.on-ocean .alert,
+.on-ocean .hero__invite {
+  text-shadow: none;
+}
+.on-ocean h1 {
+  font-weight: var(--fw-medium);
+}
+.on-ocean .lead,
+.on-ocean .hero__lead {
+  color: var(--text);
+  font-weight: var(--fw-regular);
+}

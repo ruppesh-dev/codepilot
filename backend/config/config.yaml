@@ -1,0 +1,72 @@
+# Non-secret application configuration. Values in ${...} are resolved from
+# environment variables (loaded from backend/.env) by config/config.py.
+app:
+  name: CodePilot
+  environment: ${APP_ENV}
+  port: ${PORT}
+  frontend_dist: ../frontend/dist
+
+security:
+  jwt_secret: ${JWT_SECRET}
+  jwt_algorithm: HS256
+  admin_token_hours: 8
+  encryption_key: ${APP_ENCRYPTION_KEY}
+
+database:
+  url: ${DATABASE_URL}
+
+logging:
+  level: ${LOG_LEVEL}
+  directory: logger
+  retention_days: 30
+
+ai:
+  provider: ${AI_PROVIDER}            # azure | mock
+  endpoint: ${AZURE_OPENAI_ENDPOINT}
+  api_key: ${AZURE_OPENAI_API_KEY}
+  deployment: ${AZURE_OPENAI_DEPLOYMENT}
+  api_version: ${AZURE_OPENAI_API_VERSION}
+  api_mode: ${AZURE_OPENAI_API_MODE}  # responses | chat
+  reasoning_effort: low
+  max_output_tokens: 2000
+  fallback_to_mock: true
+  price_in_per_1m: ${AI_PRICE_IN_PER_1M}
+  price_out_per_1m: ${AI_PRICE_OUT_PER_1M}
+
+# Platform-wide caps. Organisation entitlements and assessments can only go lower.
+platform_policy:
+  max_tokens_per_session: 50000
+  max_duration_min: 180
+  max_output_tokens_per_request: 2000
+  default_rubric:
+    prompt_quality: 40
+    prompt_improvement: 10
+    test_cases: 30
+    debug_test_cases: 20
+
+execution:
+  per_test_timeout_sec: 5
+  total_timeout_sec: 30
+  memory_limit_mb: 256
+  sandbox: ${EXEC_SANDBOX}           # auto (Docker if usable, else restricted process) | docker (fail closed) | process
+  docker_image: ${EXEC_DOCKER_IMAGE}
+
+mail:
+  enabled: ${MAIL_ENABLED}
+  host: ${MAIL_HOST}
+  port: ${MAIL_PORT}
+  use_tls: ${MAIL_USE_TLS}
+  username: ${MAIL_USERNAME}
+  password: ${MAIL_PASSWORD}
+  from_address: ${MAIL_FROM}
+  from_name: ${MAIL_FROM_NAME}
+  public_base_url: ${PUBLIC_BASE_URL}
+
+# Super Admin Microsoft Entra ID SSO (optional). Leave client_id empty to hide SSO.
+sso:
+  enabled: ${AZURE_SSO_ENABLED}
+  tenant_id: ${AZURE_SSO_TENANT_ID}
+  client_id: ${AZURE_SSO_CLIENT_ID}
+  client_secret: ${AZURE_SSO_CLIENT_SECRET}
+  required_role: ${AZURE_SSO_REQUIRED_ROLE}
+  auto_provision: ${AZURE_SSO_AUTO_PROVISION}

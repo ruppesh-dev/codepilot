@@ -1,0 +1,40 @@
+/* The two gradient stops are registered colours so a theme switch animates them instead of jumping. */
+@property --lpo-1 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #010a2d;
+}
+@property --lpo-2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #001133;
+}
+
+.lpo {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none; /* purely decorative: the page above stays fully clickable */
+  background: linear-gradient(180deg, var(--lpo-1), var(--lpo-2));
+  transition:
+    --lpo-1 0.6s ease,
+    --lpo-2 0.6s ease;
+  animation: lpo-in 0.9s ease both;
+}
+.lpo__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  animation: lpo-in 1.6s ease 0.15s forwards;
+}
+@keyframes lpo-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

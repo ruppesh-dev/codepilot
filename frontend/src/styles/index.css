@@ -1,0 +1,381 @@
+/* ==========================================================================
+   Hexaware brand tokens (Brand Guidelines Q1 2024)
+   Change values here only; components use the semantic tokens below.
+   ========================================================================== */
+:root {
+  /* Palette (p.21) */
+  --hx-blue: #3c2cda; /* Hexaware blue: primary, logo */
+  --hx-bright-blue: #1d86ff;
+  --hx-electric-blue: #14cbde;
+  --hx-dark-blue: #07125e;
+  --hx-black: #040d43;
+  --hx-light: #eeeff2;
+  --hx-white: #f8f8f9;
+  --hx-snow: #ffffff;
+  --hx-honey: #ea9d00;
+  --hx-canary: #f4cb4e;
+  --hx-border-light: #cbd0e5;
+  --hx-border-dark: #535983;
+  --hx-silver: #8088a7;
+  --hx-error: #da2d2c;
+
+  /* Semantic tokens */
+  --bg: var(--hx-snow);
+  --surface: var(--hx-white);
+  --surface-alt: var(--hx-light);
+  --text: var(--hx-black);
+  --text-muted: var(--hx-border-dark);
+  --text-subtle: var(--hx-silver);
+  --text-on-dark: var(--hx-snow);
+  --accent: var(--hx-blue);
+  --accent-on-dark: var(--hx-electric-blue);
+  --border: var(--hx-border-light);
+  --focus-ring: var(--hx-bright-blue);
+  --danger: var(--hx-error);
+  --warning: var(--hx-honey);
+
+  /* Theme-aware surfaces and accents (overridden for dark mode below) */
+  --card: var(--hx-snow); /* cards, panels, modals */
+  --input-bg: var(--hx-snow);
+  --accent-solid: var(--hx-blue); /* filled buttons / bubbles that carry white text */
+  --accent-solid-hover: var(--hx-dark-blue);
+  --success-text: #0a7f8c;
+  --warning-text: #9a6600;
+  --code-bg: var(--hx-dark-blue);
+  --sidebar-bg: var(--hx-dark-blue);
+  --chart-1: var(--hx-blue);
+  /* One continuous backdrop shared by the header and the page body on public pages */
+  --page-bg:
+    radial-gradient(55% 60% at 10% 6%, rgba(60, 44, 218, 0.14) 0%, transparent 60%),
+    radial-gradient(45% 55% at 92% 10%, rgba(20, 203, 222, 0.18) 0%, transparent 60%),
+    radial-gradient(50% 60% at 72% 100%, rgba(29, 134, 255, 0.12) 0%, transparent 60%), var(--bg);
+
+  /* Typography (p.23-25): Manrope primary, Heebo secondary, never Bold/Extra-Bold */
+  --font-heading: 'Manrope Variable', 'Helvetica Neue', Arial, sans-serif;
+  --font-body: 'Heebo', 'Helvetica Neue', Arial, sans-serif;
+  --fw-light: 300; /* default for headlines */
+  --fw-regular: 400;
+  --fw-medium: 500; /* subheads, emphasis */
+  --fw-semibold: 600; /* max weight allowed */
+
+  --fs-display: clamp(2.5rem, 5vw + 1rem, 4.5rem); /* 72px max, like p.26 */
+  --fs-h1: clamp(2rem, 3vw + 1rem, 3.25rem);
+  --fs-h2: clamp(1.5rem, 1.5vw + 1rem, 2.25rem);
+  --fs-h3: 1.25rem;
+  --fs-lead: 1.25rem;
+  --fs-body: 1rem;
+  --fs-small: 0.875rem;
+  --fs-label: 0.75rem;
+
+  /* Spacing, radius, elevation */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 48px;
+  --space-7: 72px;
+  --space-8: 112px;
+  --radius-sm: 4px;
+  --radius: 8px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(4, 13, 67, 0.04), 0 8px 24px rgba(4, 13, 67, 0.06);
+  --container: 1200px;
+  --page-transition-duration: 0.4s;
+  --page-transition-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Abstract brand background for hero/feature bands (p.1, p.37 imagery) */
+  --gradient-brand:
+    radial-gradient(60% 80% at 15% 20%, rgba(60, 44, 218, 0.9) 0%, transparent 60%),
+    radial-gradient(50% 70% at 85% 15%, rgba(20, 203, 222, 0.75) 0%, transparent 60%),
+    radial-gradient(55% 75% at 70% 95%, rgba(29, 134, 255, 0.7) 0%, transparent 60%),
+    var(--hx-dark-blue);
+
+  color-scheme: light;
+  font-family: var(--font-body);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-light);
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ==========================================================================
+   Dark theme: <html data-theme="dark">. Same brand hues on deep navy.
+   ========================================================================== */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #050a30;
+  --surface: #070e38;
+  --surface-alt: #101a52;
+  --card: #0b1445;
+  --input-bg: #070e3a;
+  --text: #eef0ff;
+  --text-muted: #b4bbe0;
+  --text-subtle: #8c94c6;
+  --accent: #9a93ff;
+  --accent-solid: #5446ee;
+  --accent-solid-hover: #6a5ef5;
+  --border: #29346f;
+  --danger: #ff7a7a;
+  --success-text: #4fe3f0;
+  --warning-text: #f4cb4e;
+  --code-bg: #040827;
+  --sidebar-bg: #040827;
+  --chart-1: #8b84ff;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --page-bg:
+    radial-gradient(60% 70% at 10% 4%, rgba(60, 44, 218, 0.55) 0%, transparent 60%),
+    radial-gradient(45% 60% at 92% 8%, rgba(20, 203, 222, 0.26) 0%, transparent 60%),
+    radial-gradient(50% 65% at 70% 100%, rgba(29, 134, 255, 0.3) 0%, transparent 60%), var(--bg);
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100svh;
+  background: var(--bg);
+  color: var(--text);
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+
+#root {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-heading);
+  font-weight: var(--fw-light);
+  color: var(--text);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin: 0 0 var(--space-3);
+}
+
+h1 {
+  font-size: var(--fs-h1);
+}
+h2 {
+  font-size: var(--fs-h2);
+}
+h3 {
+  font-size: var(--fs-h3);
+  font-weight: var(--fw-medium);
+  letter-spacing: -0.01em;
+}
+
+p {
+  margin: 0 0 var(--space-3);
+}
+
+/* Brand rule: no Bold/Extra-Bold */
+strong,
+b {
+  font-weight: var(--fw-semibold);
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.875em;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   Utilities
+   ========================================================================== */
+.container {
+  width: 100%;
+  max-width: var(--container);
+  margin-inline: auto;
+  padding-inline: var(--space-4);
+}
+
+/* Two-tone headline: "Text <span class='accent'>highlight</span>" (p.6, p.28) */
+.accent {
+  color: var(--accent);
+}
+
+.display {
+  font-size: var(--fs-display);
+  font-weight: var(--fw-light);
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+.lead {
+  font-size: var(--fs-lead);
+  color: var(--text-muted);
+}
+
+.subhead {
+  font-family: var(--font-heading);
+  font-weight: var(--fw-medium);
+  font-size: 1.25rem;
+  color: var(--accent);
+}
+
+/* Small section label above headlines ("Our primary font", "About") */
+.eyebrow {
+  display: inline-block;
+  font-family: var(--font-heading);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  margin-bottom: var(--space-3);
+}
+
+/* Dark surfaces: dark blue band or abstract gradient */
+.surface-dark,
+.surface-gradient {
+  color: var(--text-on-dark);
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    color: var(--text-on-dark);
+  }
+  .accent,
+  .eyebrow {
+    color: var(--accent-on-dark);
+  }
+  .lead {
+    color: rgba(255, 255, 255, 0.8);
+  }
+}
+.surface-dark {
+  background: var(--hx-dark-blue);
+}
+.surface-gradient {
+  background: var(--gradient-brand);
+}
+.surface-alt {
+  background: var(--surface-alt);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Motion: shared keyframes, page transitions, theme cross-fade, reduced motion
+   ========================================================================== */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fade-down {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pop-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(0.98); }
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Re-mounted (keyed by route) so every page fades in while the surrounding header/sidebar stays still. */
+.page-enter {
+  animation: fade-up var(--page-transition-duration) var(--page-transition-ease) both;
+}
+
+/* Added to <html> for a moment when the theme is switched so colours cross-fade instead of flashing. */
+.theme-anim,
+.theme-anim *,
+.theme-anim *::before,
+.theme-anim *::after {
+  transition:
+    background-color 0.3s ease,
+    color 0.3s ease,
+    border-color 0.3s ease,
+    fill 0.3s ease,
+    stroke 0.3s ease,
+    --lpo-1 0.6s ease,
+    --lpo-2 0.6s ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .page-enter,
+  .page-enter .card,
+  .page-enter .stat-tile,
+  .ws,
+  .ws-center,
+  .pf {
+    animation: none !important;
+  }
+}

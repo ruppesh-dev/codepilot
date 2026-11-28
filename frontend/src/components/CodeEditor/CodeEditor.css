@@ -1,0 +1,29 @@
+.code-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--code-bg);
+  animation: fade-in 0.35s ease both;
+}
+.code-editor__host {
+  position: absolute;
+  inset: 0;
+}
+
+/* Shown while the editor chunk loads: a soft shimmer instead of an empty box. */
+.code-editor--loading {
+  background: linear-gradient(100deg, var(--surface-alt) 30%, var(--card) 50%, var(--surface-alt) 70%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}

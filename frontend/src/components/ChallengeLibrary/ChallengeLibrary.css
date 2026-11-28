@@ -1,0 +1,230 @@
+/* Shared by the Super Admin and Org Admin challenge pages. */
+.lib-toolbar {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) repeat(2, minmax(140px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.lib-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px var(--space-4);
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.lib-facts dt {
+  color: var(--text-muted);
+}
+
+.lib-facts dd {
+  margin: 0;
+}
+
+.lib-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+
+.lib-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Dataset statements are plain text with their own layout; keep it as written. */
+.lib-statement {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--surface-alt);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  max-height: 340px;
+  overflow: auto;
+}
+
+/* Raw test text can be long; cap the cell instead of stretching the table. */
+.lib-cell-text {
+  display: block;
+  max-width: 340px;
+  max-height: 4.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.78rem;
+}
+
+.lib-tests-scroll {
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* One test in the create form: header row, then input and expected output. */
+.lib-test {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lib-test__head {
+  display: grid;
+  grid-template-columns: 130px 1fr auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.lib-test__body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.lib-test__body .input {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.8rem;
+  min-height: 64px;
+}
+
+@media (max-width: 800px) {
+  .lib-toolbar,
+  .lib-test__head,
+  .lib-test__body {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Challenge preview modal — structured card layout */
+.challenge-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.challenge-preview__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: center;
+}
+
+.challenge-preview__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.challenge-preview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  width: 100%;
+}
+
+.challenge-preview__facts {
+  padding: var(--space-3);
+  background: var(--surface-alt, var(--bg-muted, #f6f7f9));
+  border-radius: var(--radius-sm);
+}
+
+.challenge-preview__section h4 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.challenge-preview__statement {
+  max-height: 280px;
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--surface-alt, var(--bg-muted, #f6f7f9));
+  border-radius: var(--radius-sm);
+  line-height: 1.55;
+}
+
+.challenge-preview .code-block {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+}
+
+.challenge-preview--busy .challenge-preview__actions {
+  opacity: 0.85;
+}
+
+.validate-busy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt, var(--bg-muted, #f6f7f9));
+}
+.validate-busy__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.validate-busy__head strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.validate-busy__current {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--text);
+}
+.validate-busy__spinner {
+  flex-shrink: 0;
+  animation: validate-spin 0.85s linear infinite;
+  color: var(--accent-solid, #2563eb);
+}
+.validate-busy__steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+.validate-busy__step--done {
+  color: var(--text);
+  opacity: 0.7;
+}
+.validate-busy__step--active {
+  color: var(--text);
+  font-weight: 600;
+}
+@keyframes validate-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
